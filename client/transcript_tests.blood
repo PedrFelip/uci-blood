@@ -1,0 +1,66 @@
+namespace uci_client
+
+priv fn check_transcript(input: [u8], workers: u64) needs { std.tasks.Tasks } {
+    let stream = uci.Stream {}
+    let serial = uci.Batch {}
+    stream.feed(input, mut serial)
+    stream.finish(mut serial)
+    let batches = parse_transcript(input, workers) ?? []
+    assert batches.len() <= workers
+    let index: u64 = 0
+    for batch in batches {
+        for i in 0..batch.tape.len() {
+            let a = batch.line(i)
+            let b = serial.line(index)
+            assert a.len == b.len
+            for j in 0..a.len { assert a[j] == b[j] }
+            match serial.tape[index].row {
+                .Info(k) => {
+                    let assert .Some(.Info(info)) = batch.message(i)
+                    assert info.depth == serial.infos[k].depth
+                }
+                .Other(_) => { assert batch.tape[i].row is .Other(_) }
+                .Unknown => { assert batch.message(i).is_none() }
+            }
+            index += 1
+        }
+    }
+    assert index == serial.tape.len()
+}
+
+test "transcript worker limits and ordered batches" {
+    provide { std.tasks.PoolTasks } {
+        let rejected = try { let _ = parse_transcript("uciok", 0)?; false } catch { InvalidTranscriptWorkers {} => true }
+        assert rejected
+        assert (parse_transcript("", 1) ?? [uci.Batch {}]).is_empty()
+        let input: [u8] = "uciok\r\ninfo depth 7\r?\n\nreadyok\ninfo depth 3\nbestmove e2e4"
+        for n in 1..=16 { check_transcript(input, n) }
+        check_transcript(input, std.u64.MAX)
+        if std.tasks.Tasks.width() > 1 {
+            assert (parse_transcript(input, 2) ?? []).len() == 2
+        }
+    }
+}
+
+test "transcript cuts skip long lines and preserve binary tails" {
+    provide { std.tasks.PoolTasks } {
+        let input = std.bytes.Bytes.new()
+        input.push_str("readyok\ninfo string ")
+        for _ in 0..65536 { input.push_byte(97) }
+        input.push_str("\r\ninfo depth 9\r")
+        input.push_byte(255)
+        input.push_byte(0)
+        for n in 1..=8 { check_transcript(input.view_of(), n) }
+    }
+}
+
+test "parallel transcript matches serial framing" (seed: u64) {
+    provide { std.tasks.PoolTasks } {
+        let t = std.tape.fresh(seed)
+        let input = std.bytes.Bytes.new()
+        for _ in 0..t.pick(512) {
+            input.push_byte(if t.pick(8) == 0 { 13 } else { t.draw<u8>() })
+        }
+        check_transcript(input.view_of(), 1 + t.pick(16))
+    }
+}
