@@ -10,8 +10,11 @@ its API can change before 1.0.
 
 ## Install
 
+The command below installs the last tagged release. To try 0.3, run
+`blood test` in this checkout.
+
 ```sh
-blood pkg add github:PedrFelip/uci-blood@v0.3.0 --name uci
+blood pkg add github:PedrFelip/uci-blood@v0.1.0 --name uci
 ```
 
 ## Use
