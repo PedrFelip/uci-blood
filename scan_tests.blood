@@ -1,0 +1,65 @@
+namespace uci
+
+test "edges match a byte loop" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let checked: u64 = 0
+    for n in 0..101 {
+        let b = Vec.new<u8>()
+        for _ in 0..n { b.push(if t.bool() { t.pick(33).to_u8() } else { t.draw<u8>() }) }
+        let s = open_scan(b)
+        let i: u64 = 0
+        while true {
+            while i < n && b[i] <= 32 { i += 1 }
+            let tok = next_token(mut s, b)
+            assert tok.start == i
+            while i < n && b[i] > 32 { i += 1 }
+            assert tok.end == i
+            checked += 1
+            if tok.start == n { break }
+        }
+    }
+    assert checked >= 101
+}
+
+
+test "tokens at block boundaries" {
+    for n in [31u64,32,33,63,64,65] {
+        let b = Vec.new<u8>()
+        for _ in 0..n { b.push(255) }
+        let s = open_scan(b)
+        assert next_token(mut s, b).end == n
+        assert next_token(mut s, b).start == n
+    }
+}
+
+priv fn whole(b: [u8]) -> Token { Token { start: 0, end: b.len } }
+
+test "numbers" {
+    assert uint("+1", whole("+1")) == .Some(1)
+    assert uint("0", whole("0")) == .Some(0)
+    assert uint("007", whole("007")) == .Some(7)
+    let max = "18446744073709551615"
+    assert uint(max, whole(max)) == .Some(std.u64.MAX)
+    for x in ["", "+", "-1", "1x", "18446744073709551616"] { assert uint(x, whole(x)).is_none() }
+}
+
+test "signed numbers" {
+    assert int32("+1", whole("+1")) == .Some(1)
+    assert int32("-2147483648", whole("-2147483648")) == .Some(std.i32.MIN)
+    assert int32("2147483647", whole("2147483647")) == .Some(std.i32.MAX)
+    for x in ["-2147483649", "2147483648", "-", "--1", "+"] { assert int32(x, whole(x)).is_none() }
+}
+
+test "legacy signs" {
+    assert parse_info("info depth +1").is_some()
+    assert parse_info("info score cp +1").is_some()
+}
+
+test "long decimals keep leading zeros and reject overflow" {
+    let padded = "+00000000000000000000000018446744073709551615"
+    assert uint(padded, whole(padded)) == .Some(std.u64.MAX)
+    let zero = "000000000000000000000000000"
+    assert uint(zero, whole(zero)) == .Some(0)
+    let large = "000018446744073709551616"
+    assert uint(large, whole(large)).is_none()
+}

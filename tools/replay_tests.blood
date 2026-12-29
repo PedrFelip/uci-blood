@@ -14,3 +14,50 @@ test "captured transcripts match the reviewed output" {
         }
     }
 }
+
+test "captured numeric fields match tokens" {
+    provide { std.sys.Host } {
+        let count: u64 = 0
+        for name in ["start", "multi", "mate", "terminal"] {
+            let input = std.sys.Fs.read_text("fixtures/$name.uci")?
+            for line in input.lines() {
+                if !line.starts_with("info ") || !line.contains(" score ") { continue }
+                let assert .Some(h) = uci.parse_info(line)
+                count += 1
+                let words = line.split(" ")
+                for i in 1..words.len() {
+                    let k = words[i]
+                    if k == "pv" { break }
+                    let value = match k {
+                        "depth" => h.depth.to_u64()
+                        "seldepth" => h.seldepth.to_u64()
+                        "multipv" => h.multipv.to_u64()
+                        "nodes" => h.nodes
+                        "nps" => h.nps
+                        "time" => h.time_ms.to_u64()
+                        "tbhits" => h.tbhits
+                        "hashfull" => h.hashfull.to_u64()
+                        "wdl" => {
+                            for j in 0..3 { assert words[i+1+j] == "${h.wdl[j]}" }
+                            continue
+                        }
+                        "cp" => { assert words[i+1] == "${h.score}"; continue }
+                        "mate" => { assert words[i+1] == "${h.score}"; continue }
+                        _ => continue
+                    }
+                    assert words[i+1] == "$value"
+                }
+            }
+        }
+        assert count == 68
+    }
+}
+
+test "README example" {
+    let line = "info depth 24 score cp -37 pv e2e4 e7e5"
+    let assert .Some(info) = uci.parse_info(line)
+    assert info.depth == 24 && info.kind == .Cp && info.score == -37
+    assert info.has(.Pv)
+    let moves = info.pv.of(line)
+    assert (std.text.from_utf8_slice(moves) ?? "") == "e2e4 e7e5"
+}

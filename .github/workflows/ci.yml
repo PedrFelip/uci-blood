@@ -23,3 +23,8 @@ jobs:
       - run: blood lint
       - run: blood test
       - run: blood test --seeds 256 # property tests only
+      - name: Check instructions, allocations and buffer copies
+        shell: bash
+        run: |
+          export BLOOD_CC="$(command -v clang)"
+          blood bench --hw --json | python3 tools/check_bench.py

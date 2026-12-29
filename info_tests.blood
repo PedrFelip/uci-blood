@@ -1,0 +1,103 @@
+namespace uci
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn checked_info(line: [u8]) -> Option<Info> {
+    parse_info(line)
+}
+
+test "header keeps score and lazy PV" {
+    let line = " info\tdepth 24 multipv 2 score cp -37 nodes 1234567 time 420 pv e2e4 e7e5\r\n"
+    let .Some(i) = checked_info(line) else { assert false; return }
+    assert i.depth == 24 && i.multipv == 2
+    assert i.nodes == 1234567 && i.time_ms == 420
+    assert i.kind == .Cp && i.score == -37
+    assert i.bound is .Exact
+    let p = i.pv
+    assert !p.is_empty()
+    assert line[p.start.to_u64()..p.end.to_u64()] == "e2e4 e7e5"
+}
+
+test "mate and bounds survive unknown fields" {
+    let .Some(i) = checked_info("info seldepth 9 score mate -2 upperbound") else { assert false; return }
+    assert i.kind == .Mate && i.score == -2
+    assert i.bound is .Upper
+    assert i.multipv == 1
+    let .Some(j) = checked_info("info score cp 0 lowerbound string depth 42") else { assert false; return }
+    assert j.bound is .Lower
+    assert j.depth == 0
+}
+
+test "reject invalid headers" {
+    for line in ["", "information", "info depth", "info multipv 0", "info score cp NaN", "info score mate 2147483648"] {
+        assert checked_info(line).is_none()
+    }
+}
+
+test "numeric limits and malformed fields" {
+    let .Some(h) = parse_info("info depth 65535 multipv 65535 nodes 18446744073709551615 time 0 score cp -2147483648") else { assert false; return }
+    assert h.nodes == std.u64.MAX
+    assert h.kind == .Cp && h.score == -2147483648
+    for part in ["depth 4294967296", "depth 65536", "multipv 65536", "multipv 4294967296", "depth -1", "score cp -2147483649", "score cp 9223372036854775808", "score mate -9223372036854775809", "score cp --1", "score cp", "score xyz 1", "multipv"] {
+        assert checked_info("info $part").is_none()
+    }
+}
+
+test "bounds require a single preceding score" {
+    for part in ["lowerbound", "upperbound score cp 42", "score cp 10 lowerbound upperbound", "score mate 1 lowerbound score cp 2"] {
+        assert checked_info("info $part").is_none()
+    }
+}
+
+test "bad optional fields preserve score and following keywords" {
+    for part in ["nodes 18446744073709551616", "time -1", "nodes 1x", "time 18446744073709551616", "nodes", "time"] {
+        let .Some(h) = checked_info("info $part score cp 12 pv ") else { assert false; return }
+        assert h.kind == .Cp && h.score == 12
+        assert !h.has(.Nodes) && !h.has(.Time) && !h.has(.Pv)
+    }
+}
+
+test "info is one cache line" { assert std.mem.size_of<Info>() == 64 }
+
+test "reads every stockfish field" {
+    let line = "info depth 12 seldepth 13 multipv 1 score cp 37 wdl 75 921 4 nodes 107461 nps 918470 hashfull 25 tbhits 0 time 117 pv d2d4 c5d4"
+    let assert .Some(h) = checked_info(line)
+    assert h.depth == 12 && h.seldepth == 13 && h.multipv == 1
+    assert h.kind == .Cp && h.score == 37 && h.bound == .Exact
+    assert h.wdl[0] == 75 && h.wdl[1] == 921 && h.wdl[2] == 4
+    assert h.nodes == 107461 && h.nps == 918470 && h.hashfull == 25
+    assert h.tbhits == 0 && h.has(.Tbhits) && h.time_ms == 117
+    assert line[h.pv.start.to_u64()..h.pv.end.to_u64()] == "d2d4 c5d4"
+}
+
+test "similar keywords are unknown" {
+    let assert .Some(h) = checked_info("info seldepthx 9 depths 8 score cp 5 lowerboundary lowerbouxx")
+    assert h.score == 5 && h.bound == .Exact && !h.has(.Depth) && !h.has(.Seldepth)
+}
+
+test "bad optional values give the word back" {
+    for k in ["nodes","time","nps","tbhits","wdl","seldepth","hashfull","wdl 1 2"] {
+        let assert .Some(h) = checked_info("info $k score cp 12")
+        assert h.score == 12 && h.seen == 0
+    }
+}
+
+test "values too large for their field" {
+    let assert .Some(h) = checked_info("info seldepth 65536 hashfull 65536 time 4294967296")
+    assert h.seen == 0
+    assert checked_info("info depth 65536").is_none()
+}
+
+test "repeated optional fields keep the last complete value" {
+    let assert .Some(h) = checked_info("info nodes 4 nodes 0 nodes bad wdl 1 2 3 wdl 4 5 depth 9")
+    assert h.has(.Nodes) && h.nodes == 0 && h.depth == 9
+    assert h.has(.Wdl) && h.wdl[0] == 1 && h.wdl[1] == 2 && h.wdl[2] == 3
+}
+
+test "all controls separate tokens even before invalid UTF8" {
+    let b = std.bytes.of_str("info")
+    for c in 0..33 { b.push(c.to_u8()) }
+    b.push_bytes("score cp 7 pv ")
+    b.push(255)
+    let assert .Some(h) = checked_info(b)
+    assert h.kind == .Cp && h.score == 7 && h.pv.of(b)[0] == 255
+}

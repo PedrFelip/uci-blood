@@ -1,0 +1,80 @@
+namespace uci_tools.speed
+
+pub fn checksum(h: uci.Info) -> u64 {
+    let kind: u64 = match h.kind { .None => 0, .Cp => 1, .Mate => 2 }
+    let bound: u64 = match h.bound { .Exact => 0, .Lower => 1, .Upper => 2 }
+    let fields = h.depth.to_u64() + h.seldepth.to_u64() * 3 + h.multipv.to_u64() * 5 +
+        h.hashfull.to_u64() * 7 + h.time_ms.to_u64() * 11 + h.seen.to_u64() * 13 +
+        h.wdl[0].to_u64() * 17 + h.wdl[1].to_u64() * 19 + h.wdl[2].to_u64() * 23 +
+        h.pv.start.to_u64() * 29 + h.pv.end.to_u64() * 31 + kind * 37 + bound * 41 +
+        (h.score.to_i64() + 2147483648).to_u64()
+    fields.wrapping_add(h.nodes).wrapping_add(h.nps).wrapping_add(h.tbhits)
+}
+
+priv fn legacy(h: uci_tools.v01.Info) -> u64 {
+    let bound: u64 = match h.bound { .Exact => 0, .Lower => 1, .Upper => 2 }
+    let fields = h.depth + h.multipv * 5 + bound * 41
+    if h.pv is .Some(p) { fields += p.start * 29 + p.end * 31 }
+    if h.score is .Some(score) {
+        fields += match score {
+            .Cp(n) => (n + 2147483648).to_u64() + 37
+            .Mate(n) => (n + 2147483648).to_u64() + 74
+        }
+    }
+    fields.wrapping_add(h.nodes ?? 0).wrapping_add(h.time_ms ?? 0)
+}
+
+priv fn run(lines: [str], old: bool, passes: u64) -> u64 {
+    let sum: u64 = 0
+    for _ in 0..passes {
+        for line in lines {
+            if old {
+                if uci_tools.v01.parse_info(line) is .Some(h) { sum = sum.wrapping_add(legacy(h)) }
+            } else {
+                if uci.parse_info(line) is .Some(h) { sum = sum.wrapping_add(checksum(h)) }
+            }
+        }
+    }
+    sum
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let lines = Vec.new<str>()
+        for name in ["start", "multi", "mate", "terminal"] {
+            let input = std.sys.Fs.read_text("fixtures/$name.uci") ?? ""
+            for line in input.lines() {
+                if line.starts_with("info ") && line.contains(" score ") { lines.push(line.clone()) }
+            }
+        }
+        if lines.len() != 68 { return 1 }
+        let args = std.os.args()
+        if args.len() != 0 {
+            if args.len() != 2 || (args[0] != "v01" && args[0] != "v02") { return 1 }
+            let passes = std.num.parse_u64(args[1]) ?? 0
+            if passes == 0 { return 1 }
+            std.sys.Stdio.write_out("${run(lines, args[0] == "v01", passes)}\n") ?? ()
+            return 0
+        }
+        let old = Vec.new<u64>()
+        let new = Vec.new<u64>()
+        let sums: [u64; 2] = [0, 0]
+        for _ in 0..60 {
+            for k in 0..2 {
+                let start = std.perf.now_ns()
+                sums[k] = sums[k].wrapping_add(run(lines, k == 0, 500))
+                let elapsed = std.perf.now_ns() - start
+                if k == 0 { old.push(elapsed) } else { new.push(elapsed) }
+            }
+        }
+        old.sort()
+        new.sort()
+        for k in 0..2 {
+            let times = if k == 0 { old.view_of() } else { new.view_of() }
+            let best = times[0] * 100 / 34000
+            let median = (times[29] + times[30]) * 50 / 34000
+            std.sys.Stdio.write_out("0.${k+1} best ${best / 100}.${best / 10 % 10}${best % 10} median ${median / 100}.${median / 10 % 10}${median % 10} ns/line checksum ${sums[k]}\n") ?? ()
+        }
+    }
+    0
+}

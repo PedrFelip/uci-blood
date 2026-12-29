@@ -1,0 +1,139 @@
+namespace uci
+
+@derive(Copy, Eq) pub enum ScoreKind { None, Cp, Mate }
+@derive(Copy, Eq) pub enum Bound { Exact, Lower, Upper }
+@derive(Copy, Eq) pub enum Field { Depth, Seldepth, Multipv, Nodes, Nps, Hashfull, Tbhits, Time, Wdl, Pv }
+
+@derive(Copy, std.SoA)
+pub struct Info {
+    pub nodes: u64 = 0
+    pub nps: u64 = 0
+    pub tbhits: u64 = 0
+    pub score: i32 = 0     // centipawns or mate distance, see `kind`
+    pub time_ms: u32 = 0
+    pub pv: Range = .{}    // two u32 offsets into the batch text
+    pub depth: u16 = 0
+    pub seldepth: u16 = 0
+    pub multipv: u16 = 1
+    pub hashfull: u16 = 0
+    pub wdl: [u16; 3] = [0, 0, 0]
+    pub seen: u16 = 0      // which fields were present
+    pub kind: ScoreKind = .None
+    pub bound: Bound = .Exact
+}
+
+priv fn bit(f: Field) -> u16 {
+    match f {
+        .Depth => 1
+        .Seldepth => 2
+        .Multipv => 4
+        .Nodes => 8
+        .Nps => 16
+        .Hashfull => 32
+        .Tbhits => 64
+        .Time => 128
+        .Wdl => 256
+        .Pv => 512
+    }
+}
+
+pub fn Info.has(i: Info, f: Field) -> bool { (i.seen & bit(f)) != 0 }
+
+const DEPTH: u64 = packed("depth")
+const SELDEPTH: u64 = packed("seldepth")
+const MULTIPV: u64 = packed("multipv")
+const NODES: u64 = packed("nodes")
+const NPS: u64 = packed("nps")
+const HASHFULL: u64 = packed("hashfull")
+const TBHITS: u64 = packed("tbhits")
+const TIME: u64 = packed("time")
+const WDL: u64 = packed("wdl")
+const PV: u64 = packed("pv")
+const SCORE: u64 = packed("score")
+const STRING: u64 = packed("string")
+const LOWERBOU: u64 = packed("lowerbou")
+const UPPERBOU: u64 = packed("upperbou")
+const INFO: u64 = packed("info")
+const CP: u64 = packed("cp")
+const MATE: u64 = packed("mate")
+
+priv fn read_wdl(b: [u8], mut s: Scan) -> Option<[u16; 3]> {
+    let values: [u16; 3] = [0, 0, 0]
+    for i in 0..3 {
+        let .Some(n) = uint(b, next_token(mut s, b)) else { return .None }
+        if n > 65535 { return .None }
+        values[i] = n.to_u16()
+    }
+    .Some(values)
+}
+
+pub fn parse_info(line: [u8]) -> Option<Info> {
+    if line.len > 4294967295 { return .None }
+    let s = open_scan(line)
+    let first = next_token(mut s, line)
+    if first.end - first.start != 4 || word(line, first) != INFO { return .None }
+    let h = Info {}
+    while true {
+        let t = next_token(mut s, line)
+        let len = t.end - t.start
+        if len == 0 { break }
+        let w = word(line, t)
+        // Short words are zero padded and token bytes are nonzero. Only
+        // words longer than eight bytes can collide with an exact key.
+        if len > 8 {
+            if len == 10 && (w == LOWERBOU || w == UPPERBOU) && line[t.start+8] == 110 && line[t.start+9] == 100 {
+                if h.kind == .None || h.bound != .Exact { return .None }
+                if w == LOWERBOU { h.bound = .Lower } else { h.bound = .Upper }
+            }
+            continue
+        }
+        if w == PV {
+            h.pv = rest(line, mut s)
+            if !h.pv.is_empty() { h.seen |= bit(.Pv) }
+            break
+        }
+        if w == STRING { break }
+        if w == SCORE {
+            if h.kind != .None { return .None }
+            let k = next_token(mut s, line)
+            let key = word(line, k)
+            if k.end - k.start == 2 && key == CP { h.kind = .Cp }
+            else if k.end - k.start == 4 && key == MATE { h.kind = .Mate }
+            else { return .None }
+            let .Some(n) = int32(line, next_token(mut s, line)) else { return .None }
+            h.score = n
+            continue
+        }
+        let saved = s
+        if w == WDL {
+            if read_wdl(line, mut s) is .Some(values) {
+                h.wdl = values
+                h.seen |= bit(.Wdl)
+            } else { s = saved }
+            continue
+        }
+        let required = w == DEPTH || w == MULTIPV
+        let small = w == SELDEPTH || w == HASHFULL
+        let large = w == NODES || w == NPS || w == TBHITS
+        if !required && !small && !large && w != TIME { continue }
+        let .Some(n) = uint(line, next_token(mut s, line)) else {
+            if required { return .None }
+            s = saved
+            continue
+        }
+        if required && (n > 65535 || (w == MULTIPV && n == 0)) { return .None }
+        if (small && n > 65535) || (w == TIME && n > 4294967295) {
+            s = saved
+            continue
+        }
+        if w == DEPTH { h.depth = n.to_u16(); h.seen |= bit(.Depth) }
+        else if w == MULTIPV { h.multipv = n.to_u16(); h.seen |= bit(.Multipv) }
+        else if w == SELDEPTH { h.seldepth = n.to_u16(); h.seen |= bit(.Seldepth) }
+        else if w == HASHFULL { h.hashfull = n.to_u16(); h.seen |= bit(.Hashfull) }
+        else if w == TIME { h.time_ms = n.to_u32(); h.seen |= bit(.Time) }
+        else if w == NODES { h.nodes = n; h.seen |= bit(.Nodes) }
+        else if w == NPS { h.nps = n; h.seen |= bit(.Nps) }
+        else { h.tbhits = n; h.seen |= bit(.Tbhits) }
+    }
+    .Some(h)
+}

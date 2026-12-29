@@ -1,0 +1,29 @@
+namespace uci_tools
+
+test "shared fields agree with 0.1" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let parts = ["depth 5","depth 0","multipv 3","multipv 0","nodes 0","nodes +12","nodes","time 30","time -1","score mate -3","score cp +2","score cp bad","lowerbound","upperbound","string","pv a2a3","unknown","wdl 3 4","seldepth 8","nps 2","hashfull","tbhits 4"]
+    for _ in 0..64 {
+        let line = "info"
+        for _ in 0..t.pick(16) {
+            line.push(if t.bool() { " " } else { "\t  \r" })
+            line.push(parts[t.pick(22)])
+        }
+        let old = uci_tools.v01.parse_info(line)
+        let new = uci.parse_info(line)
+        assert old.is_some() == new.is_some()
+        let .Some(a) = old else { continue }
+        let assert .Some(b) = new
+        assert a.depth == b.depth.to_u64() && a.multipv == b.multipv.to_u64()
+        assert a.nodes.is_some() == b.has(.Nodes) && (a.nodes ?? 0) == b.nodes
+        assert a.time_ms.is_some() == b.has(.Time) && (a.time_ms ?? 0) == b.time_ms.to_u64()
+        assert (a.bound is .Lower) == (b.bound == .Lower) && (a.bound is .Upper) == (b.bound == .Upper)
+        assert a.pv.is_some() == b.has(.Pv)
+        if a.pv is .Some(p) { assert p.start == b.pv.start.to_u64() && p.end == b.pv.end.to_u64() }
+        match a.score {
+            .Some(.Cp(n)) => { assert b.kind == .Cp && b.score.to_i64() == n }
+            .Some(.Mate(n)) => { assert b.kind == .Mate && b.score.to_i64() == n }
+            .None => { assert b.kind == .None }
+        }
+    }
+}
