@@ -1,0 +1,17 @@
+namespace uci_client
+
+test "latest variation per rank owns its line beyond the batch" {
+    let progress = Progress {}
+    let s = uci.Stream {}
+    let b = uci.Batch {}
+    s.feed("info depth 4 multipv 1 pv d2d4\ninfo depth 5 multipv 2 pv e2e4\ninfo depth 6 pv c2c4\nbestmove c2c4\n", mut b)
+    for i in 0..b.tape.len() { progress.observe(b, i) }
+    b.clear()
+    s.feed("info depth 10 pv g1f3\n", mut b)
+    assert progress.by_rank.len() == 2
+    let assert .Some(top) = progress.by_rank.get_view(1)
+    assert top.info.depth == 6
+    assert (std.text.from_utf8_slice(top.info.pv.of(top.line)) ?? "") == "c2c4"
+    let assert .Some(second) = progress.by_rank.get_view(2)
+    assert second.info.depth == 5
+}

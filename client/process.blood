@@ -1,0 +1,113 @@
+/// The process side of a [[Connection]].
+namespace uci_client
+
+/// How often a wait looks at the caller's `CancelSource`. See docs/plans/0.6-client.md.
+priv const CANCEL_SLICE_NS: u64 = 5_000_000
+/// How often a send blocked by a full pipe tries again when the engine is silent too.
+priv const SEND_SLICE_NS: u64 = 1_000_000
+
+priv fn process_start(command: Command) -> Connection needs { std.sys.Process } fails { EngineError } {
+    let run = std.sys.command(command.program)
+    run.args = command.args.clone()
+    run.cwd = command.cwd.clone()
+    // Captured stderr would pile up unread. The process gets its own group, so helpers die too.
+    let options = std.sys.SpawnOptions { stderr: .Null, ..std.sys.SpawnOptions.piped() }
+    let child = std.sys.spawn_io(run, options) catch { e => fail .StartFailed { reason: e } }
+    let c = Connection { child: Vec.new_linear(), tape: Tape { steps: [] }, input: .new(), max: command.max_buffer_bytes }
+    c.child.push_linear(move child)
+    c
+}
+
+priv fn time_left(deadline: Deadline) -> u64 {
+    let now = std.sync.wait_clock_ns()
+    if deadline.at > now { deadline.at - now } else { 0 }
+}
+
+/// One read. 0 means the engine closed its output.
+priv fn process_read(mut child: std.sys.IoChild, mut into: std.bytes.Bytes, deadline: Deadline, cancel: Option<view std.tasks.CancelSource>) -> u64 fails { EngineError } {
+    while true {
+        check_cancel(cancel)?
+        let left = time_left(deadline)
+        let slice = if cancel is .Some { std.num.min(left, CANCEL_SLICE_NS) } else { left }
+        try {
+            return child.read_stdout_within(mut into, slice)?
+        } catch { e => {
+            if std.tasks.scope_cancelled() { fail .Cancelled }
+            if e.kind != .TimedOut { fail .Io { reason: e } }
+        } }
+        if left == slice { fail .TimedOut }
+    }
+    0
+}
+
+priv fn process_send(mut c: Connection, line: [u8], deadline: Deadline) fails { EngineError } {
+    let bytes = std.bytes.Bytes.with_capacity(line.len() + 1)
+    bytes.push_bytes(line)
+    bytes.push_byte('\n')
+    let sent: u64 = 0
+    // Anything but a complete command leaves the next one unreadable.
+    errdefer { if sent > 0 { c.broken = true } }
+    while sent < bytes.len() {
+        let blocked = try {
+            sent += c.child[0].write_some(bytes.view_of()[sent..])?
+            false
+        } catch { e => match e.kind {
+            .WouldBlock => true
+            .BrokenPipe => {
+                c.broken = true
+                fail .Closed
+            }
+            _ => fail .Io { reason: e }
+        } }
+        if blocked {
+            let left = time_left(deadline)
+            if left == 0 { fail .TimedOut }
+            // The engine may be stuck writing to us, so make room while waiting.
+            make_room(mut c)?
+            let slice = Deadline { at: std.sync.wait_clock_ns() + std.num.min(left, SEND_SLICE_NS) }
+            let got: Option<u64> = try { .Some(process_read(mut c.child[0], mut c.input, slice, .None)?) } catch {
+                EngineError.TimedOut => .None
+                _ => ?
+            }
+            if got is .Some(n) {
+                settle(mut c, n)?
+                if n == 0 { fail .Closed }
+            }
+        }
+    }
+}
+
+priv fn process_close(move c: Connection, grace_ns: u64) -> Ending needs { std.sys.Process } {
+    let now = std.sync.wait_clock_ns()
+    let until = Deadline { at: now + std.num.min(grace_ns, std.u64.MAX - now) }
+    // Closing stdin and the kill below cover a `quit` that can't be sent.
+    if grace_ns > 0 && !c.broken && !c.ended { process_send(mut c, "quit", until) ?? () }
+    let Connection { child, ended, .. } = move c
+    let ending: Ending = .Killed
+    child.drain_with { move p =>
+        let exit: Option<std.sys.Exit> = if grace_ns > 0 { wait_exit(mut p, ended, until) } else { .None }
+        // Also after a normal exit: this kills helpers left in the group.
+        p.abort()
+        if exit is .Some(e) { ending = .Exited { exit: e } }
+    }
+    ending
+}
+
+/// Waits for the process to end, dropping its output so a full pipe can't hold it.
+priv fn wait_exit(mut child: std.sys.IoChild, ended0: bool, until: Deadline) -> Option<std.sys.Exit> needs { std.sys.Process } {
+    let ended = ended0
+    let dropped = std.bytes.Bytes.new()
+    child.close_stdin()
+    while true {
+        if (child.try_wait() ?? .None) is .Some(exit) { return .Some(exit) }
+        let left = time_left(until)
+        if left == 0 || std.tasks.scope_cancelled() { return .None }
+        if ended { return child.wait_within(left) ?? .None }
+        // A helper may keep the pipe open after the engine ends, so don't wait for its end only.
+        dropped.clear()
+        ended = try {
+            child.read_stdout_within(mut dropped, std.num.min(left, CANCEL_SLICE_NS))? == 0
+        } catch { e => e.kind != .TimedOut }
+    }
+    .None
+}

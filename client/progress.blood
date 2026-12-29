@@ -1,0 +1,22 @@
+namespace uci_client
+
+/// Ranges in info refer to this owned line, even after the batch is cleared.
+pub struct Variation { pub info: uci.Info, pub line: std.bytes.Bytes }
+
+/// Keep one snapshot per reported MultiPV rank for a single search.
+pub struct Progress { pub by_rank: Map<u16, Variation> = Map.new() }
+
+pub fn Progress.observe(mut p: Progress, batch: uci.Batch, index: u64) {
+    let .Some(.Info(info)) = batch.message(index) else { return }
+    record(mut p, info, batch.line(index))
+}
+
+priv fn record(mut p: Progress, info: uci.Info, bytes: [u8]) {
+    let line = std.bytes.Bytes.new()
+    if p.by_rank.remove(info.multipv) is .Some(old) {
+        line = old.line
+        line.clear()
+    }
+    line.push_bytes(bytes)
+    p.by_rank.insert(info.multipv, Variation { info: info, line: line })
+}

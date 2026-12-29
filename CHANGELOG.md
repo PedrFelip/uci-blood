@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0 (unreleased)
+
+- Added a separate uci_client package with live and replay transports,
+  cancellation, deadlines and linear engine handles.
+
 ## 0.5.0 (unreleased)
 
 - Added Stream and Batch for fragmented input and ordered message access.

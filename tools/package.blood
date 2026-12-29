@@ -1,6 +1,6 @@
 Package {
     name: "uci_tools"
-    version: "0.5.0"
+    version: "0.6.0"
     deps: [Dep { name: "uci" }]
     test_deps: [Dep { name: "verify", source: .Blood }]
     caps: [.Fs, .Stdio, .Env]

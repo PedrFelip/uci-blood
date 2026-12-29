@@ -1,0 +1,87 @@
+namespace uci_client
+
+pub struct SearchResult { pub best: str, pub ponder: str, pub progress: Progress }
+
+priv fn advance(mut c: Connection, event: uci.session.Event) -> uci.session.Effect {
+    let t = uci.session.step(c.phase, event)
+    c.phase = t.phase
+    t.effect
+}
+
+// Drain already received lines, but never extend the deadline by reading
+// another chunk from an engine that continuously writes progress.
+priv fn expired_without_line(c: Connection, until: Deadline) -> bool needs { Engine } {
+    if Engine.now(c) < until.at { return false }
+    let b = c.input.view_of()
+    if c.ended && c.head < b.len { return false }
+    std.bytes.find_byte(b, c.head, b.len, '\n') == b.len
+}
+
+/// Use once on a fresh connection. Zero leaves the engine's Threads option alone.
+pub fn handshake(mut c: Connection, threads: u32, timeout_ns: u64) needs { Engine } fails { EngineError } {
+    if c.phase != .Starting { fail .Closed }
+    errdefer { c.phase = .Dead }
+    let until = c.deadline_after(timeout_ns)
+    c.send_line("uci", until)?
+    let line = std.bytes.Bytes.new()
+    while c.phase != .Idle {
+        if expired_without_line(c, until) { fail .TimedOut }
+        c.read_line(mut line, until, .None)?
+        match uci.parse(line) {
+            .Some(.UciOk) => {
+                if advance(mut c, .UciOk) == .SendIsReady {
+                    if threads > 0 { c.send_line("setoption name Threads value $threads", until)? }
+                    c.send_line("isready", until)?
+                }
+            }
+            .Some(.ReadyOk) => { let _ = advance(mut c, .ReadyOk) }
+            _ => ()
+        }
+    }
+}
+
+priv fn collect(mut c: Connection, until: Deadline, cancel: Option<view std.tasks.CancelSource>) -> SearchResult needs { Engine } fails { EngineError } {
+    let line = std.bytes.Bytes.new()
+    let progress = Progress {}
+    loop {
+        if expired_without_line(c, until) { fail .TimedOut }
+        c.read_line(mut line, until, cancel)?
+        match uci.parse(line) {
+            .Some(.Info(info)) => record(mut progress, info, line)
+            .Some(.BestMove(m)) => {
+                if advance(mut c, .BestMove) == .ReportBestMove {
+                    return SearchResult {
+                        best: std.text.from_utf8_slice(m.best.of(line)) ?? ""
+                        ponder: std.text.from_utf8_slice(m.ponder.of(line)) ?? ""
+                        progress: move progress
+                    }
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+priv fn drain_stop(mut c: Connection, grace_ns: u64) needs { Engine } fails { EngineError } {
+    let until = c.deadline_after(grace_ns)
+    if advance(mut c, .Stop) != .SendStop { fail .Closed }
+    c.send_line("stop", until)?
+    let _ = collect(mut c, until, .None)?
+}
+
+/// Pass complete position and go lines without delimiters. Close on error.
+/// A cancelled or timed-out search first tries to drain its final reply.
+pub fn search(mut c: Connection, position: [u8], go: [u8], timeout_ns: u64, grace_ns: u64, cancel: Option<view std.tasks.CancelSource>) -> SearchResult needs { Engine } fails { EngineError } {
+    if c.phase != .Idle { fail .Closed }
+    if !(uci.parse_command(position) is .Some(.Position { .. })) || !(uci.parse_command(go) is .Some(.Go { .. })) { fail .InvalidLine }
+    check_cancel(cancel)?
+    let until = c.deadline_after(timeout_ns)
+    let _ = advance(mut c, .Go)
+    errdefer { if c.phase != .Idle { c.phase = .Dead } }
+    c.send_line(position, until)?
+    c.send_line(go, until)?
+    collect(mut c, until, cancel) catch { e => {
+        if e == .Cancelled || e == .TimedOut { drain_stop(mut c, grace_ns) ?? () }
+        fail e
+    } }
+}

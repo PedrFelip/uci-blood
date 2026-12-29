@@ -1,0 +1,121 @@
+/// A scripted engine with its own clock, for tests without a process.
+namespace uci_client
+
+/// One event of a scripted engine.
+@derive(Eq, Show)
+pub enum Step {
+    /// Waits for this exact command before going on. Commands may be sent earlier.
+    Expect { line: str }
+    /// Bytes the engine writes at once. They need not end a line.
+    Output { bytes: str }
+    /// Virtual time before the next step.
+    Wait { ns: u64 }
+    /// The current wait fails with `Cancelled`, once.
+    Cancel
+    /// The engine ends.
+    Exit { exit: std.sys.Exit }
+}
+
+/// What a replayed engine does. After the last step it stays silent until killed.
+pub struct Script { pub steps: Vec<Step> }
+
+priv struct Tape {
+    steps: Vec<Step>
+    at: u64 = 0
+    /// Steps before this one have had their command.
+    met: u64 = 0
+    /// Time already spent in the current `Wait`.
+    waited: u64 = 0
+    now: u64 = 0
+}
+
+/// What a tape does next, up to a deadline.
+priv enum Event { Output { bytes: str }, Cancel, Exit { exit: std.sys.Exit }, Silent }
+
+priv fn tape_next(mut t: Tape, until: Deadline) -> Event {
+    while t.at < t.steps.len() {
+        match t.steps[t.at] {
+            .Expect { .. } => if t.at >= t.met { break }
+            .Output { bytes } => {
+                let sent = bytes.clone()
+                t.at += 1
+                return .Output { bytes: sent }
+            }
+            .Wait { ns } => {
+                let rest = ns - t.waited
+                let left = if until.at > t.now { until.at - t.now } else { 0 }
+                if rest > left {
+                    t.waited += left
+                    t.now += left
+                    return .Silent
+                }
+                t.now += rest
+                t.waited = 0
+            }
+            .Cancel => {
+                t.at += 1
+                return .Cancel
+            }
+            .Exit { exit } => return .Exit { exit }
+        }
+        t.at += 1
+    }
+    t.now = std.num.max(t.now, until.at)
+    .Silent
+}
+
+priv fn tape_read(mut t: Tape, mut into: std.bytes.Bytes, deadline: Deadline) -> u64 fails { EngineError } {
+    match tape_next(mut t, deadline) {
+        .Output { bytes } => {
+            into.push_str(bytes)
+            bytes.len()
+        }
+        .Exit { .. } => 0
+        .Cancel => fail .Cancelled
+        .Silent => fail .TimedOut
+    }
+}
+
+priv fn tape_send(mut t: Tape, line: [u8]) fails { EngineError } {
+    if t.at < t.steps.len() && t.steps[t.at] is .Exit { fail .Closed }
+    let got = std.text.from_utf8_slice(line) ?? "(not UTF-8)"
+    for i in t.met..t.steps.len() {
+        if t.steps[i] is .Expect { line: expected } {
+            if expected != got { fail .Unexpected { expected: expected.clone(), got } }
+            t.met = i + 1
+            return
+        }
+    }
+    fail .Unexpected { expected: "", got }
+}
+
+/// Runs the rest of the script until it exits or the deadline passes.
+priv fn tape_close(mut t: Tape, until: Deadline) -> Ending {
+    while true {
+        match tape_next(mut t, until) {
+            .Output { .. } | .Cancel => ()
+            .Exit { exit } => return .Exited { exit }
+            .Silent => break
+        }
+    }
+    .Killed
+}
+
+priv fn replay_start(script: Script, command: Command) -> Connection {
+    Connection { child: Vec.new_linear(), tape: Tape { steps: script.steps.clone() }, input: .new(), max: command.max_buffer_bytes }
+}
+
+priv fn replay_close(move c: Connection, grace_ns: u64) -> Ending {
+    let Connection { child, tape, .. } = move c
+    let until = Deadline { at: tape.now + std.num.min(grace_ns, std.u64.MAX - tape.now) }
+    // A script needn't expect `quit`.
+    if grace_ns > 0 { tape_send(mut tape, "quit") ?? () }
+    child.drain_with { move p => wrong_layer(move p) }
+    if grace_ns > 0 { tape_close(mut tape, until) } else { .Killed }
+}
+
+/// Only [[Engine.Live]] can kill a process. Traps rather than lose the handle.
+priv fn wrong_layer(move child: std.sys.IoChild) {
+    assert false
+    wrong_layer(move child)
+}

@@ -11,7 +11,7 @@ pub struct Info {
     pub tbhits: u64 = 0
     pub score: i32 = 0     // centipawns or mate distance, see `kind`
     pub time_ms: u32 = 0
-    pub pv: Range = .{}    // two u32 offsets into the batch text
+    pub pv: Range = .{}    // two u32 offsets into the individual line
     pub depth: u16 = 0
     pub seldepth: u16 = 0
     pub multipv: u16 = 1

@@ -168,14 +168,18 @@ to the next search, and that no command is sent in a state that forbids it.
 ### Testing
 
 `uci_client` depends on an `Engine` service with two layers: a real process, and a
-replay of a captured transcript. Timeouts and races run on Blood's deterministic
-scheduler in virtual time. A small suite runs against real Stockfish.
+replay of a script with its own virtual clock. Timeouts and cancellation are therefore
+deterministic. A script replays a captured Stockfish search. Cleanup tests use
+real sh processes, and an optional smoke test starts Stockfish. Race exploration
+across tasks remains outside the replay model.
 
-### Open question for 0.6
+### Waiting for output and commands
 
 The task that owns an engine must react to both process output and a new command.
-Blood's process handle waits on output only. Before building the client, compare
-reading with a short timeout against waiting on the pipe and channel together.
+Waiting on the pipe and a signal together took 0.02 ms to react, against 2.7 ms on
+average for reads in 5 ms slices. But Blood's process handle hides its descriptors, so the
+faster option means C calls and our own process cleanup. The client uses 5 ms slices, and
+only during waits that can be cancelled. See the [measurements](plans/0.6-client.md#how-to-wait).
 
 ## Repository
 

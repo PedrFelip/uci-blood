@@ -1,0 +1,7 @@
+Package {
+    name: "uci_client"
+    version: "0.6.0"
+    deps: [Dep { name: "uci" }]
+    caps: [.Process]
+    test_caps: [.Process, .Fs, .Env, .Scheduler]
+}

@@ -1,0 +1,115 @@
+/// One engine's input and output, buffered. The same code runs over a process and a replay.
+namespace uci_client
+
+/// A running engine. `linear`: the compiler rejects code that forgets [[Engine.close]].
+pub linear struct Connection {
+    /// The process, or empty for a replay. A `Vec` because an enum payload can't be changed in place.
+    priv child: Vec<std.sys.IoChild>
+    /// What a replay plays.
+    priv tape: Tape
+    /// Received bytes. Those before `head` were already handed over.
+    priv input: std.bytes.Bytes
+    priv head: u64 = 0
+    /// No line end between `head` and here.
+    priv scanned: u64 = 0
+    priv max: u64
+    priv ended: bool = false
+    /// Commands can no longer arrive whole.
+    priv broken: bool = false
+    priv phase: uci.session.Phase = .Starting
+}
+
+/// A point on the clock of the connection that made it.
+@derive(Copy, Eq)
+pub struct Deadline { priv at: u64 }
+
+/// The deadline `ns` from now. A replay counts from its virtual clock.
+pub fn Connection.deadline_after(c: Connection, ns: u64) -> Deadline needs { Engine } {
+    let now = Engine.now(c)
+    Deadline { at: std.num.min(ns, std.u64.MAX - now) + now }
+}
+
+/// The process ID, or 0 for a replay.
+pub fn Connection.pid(c: Connection) -> u32 {
+    if c.child.is_empty() { 0 } else { c.child[0].pid() }
+}
+
+/// Sends `line` and a line end. Fails with `Closed` once a read has met the end of the output.
+/// `TimedOut` leaves the engine usable only if no byte was sent; otherwise later sends fail with
+/// `Closed`. It takes no `CancelSource`, because a cancelled search still has to send `stop`.
+pub fn Connection.send_line(mut c: Connection, line: [u8], deadline: Deadline) needs { Engine } fails { EngineError } {
+    for b in line {
+        if b == '\n' || b == '\r' || b == 0 { fail .InvalidLine }
+    }
+    if c.broken || c.ended { fail .Closed }
+    Engine.write(mut c, line, deadline)?
+}
+
+/// Replaces `line` with the next line, without its LF or CRLF. On failure `line` is empty and
+/// what already arrived stays buffered. `cancel` ends this wait only.
+pub fn Connection.read_line(mut c: Connection, mut line: std.bytes.Bytes, deadline: Deadline, cancel: Option<view std.tasks.CancelSource>) needs { Engine } fails { EngineError } {
+    line.clear()
+    loop {
+        check_cancel(cancel)?
+        let have = c.input.view_of()
+        while c.scanned < have.len() && have[c.scanned] != '\n' { c.scanned += 1 }
+        let end = c.scanned
+        let found = end < have.len()
+        if found || c.ended && end > c.head {
+            let text = have[c.head..end]
+            let n = text.len()
+            line.push_bytes(if n > 0 && text[n - 1] == '\r' { text[0..n - 1] } else { text })
+            c.head = if found { end + 1 } else { end }
+            c.scanned = c.head
+            return
+        }
+        if c.ended { fail .Closed }
+        fill(mut c, deadline, cancel)?
+        continue
+    }
+}
+
+/// Appends raw output to `into` and returns its length, never 0. Gives what is buffered, or else
+/// waits for one read. Made for a parser that takes chunks.
+pub fn Connection.read_some(mut c: Connection, mut into: std.bytes.Bytes, deadline: Deadline, cancel: Option<view std.tasks.CancelSource>) -> u64 needs { Engine } fails { EngineError } {
+    check_cancel(cancel)?
+    if unread(c) == 0 { fill(mut c, deadline, cancel)? }
+    let n = unread(c)
+    into.push_bytes(c.input.view_of()[c.head..])
+    c.input.clear()
+    c.head = 0
+    c.scanned = 0
+    n
+}
+
+priv fn unread(c: Connection) -> u64 { c.input.len() - c.head }
+
+priv fn check_cancel(cancel: Option<view std.tasks.CancelSource>) fails { EngineError } {
+    if std.tasks.scope_cancelled() { fail .Cancelled }
+    if cancel is .Some(source) && source.is_cancelled() { fail .Cancelled }
+}
+
+/// Waits for one read. Returns with more input, or with `ended` set and a tail left to hand over.
+priv fn fill(mut c: Connection, deadline: Deadline, cancel: Option<view std.tasks.CancelSource>) needs { Engine } fails { EngineError } {
+    if c.ended { fail .Closed }
+    make_room(mut c)?
+    let n = Engine.receive(mut c, deadline, cancel)?
+    settle(mut c, n)?
+}
+
+/// Notes the end of the output, which a read of 0 bytes reports.
+priv fn settle(mut c: Connection, n: u64) fails { EngineError } {
+    if n > 0 { return }
+    c.ended = true
+    if unread(c) == 0 { fail .Closed }
+}
+
+/// Drops what was handed over, and refuses to hold more than the limit.
+priv fn make_room(mut c: Connection) fails { EngineError } {
+    if unread(c) >= c.max { fail .BufferFull }
+    if c.head > 0 {
+        c.input.consume(c.head)
+        c.scanned -= c.head
+        c.head = 0
+    }
+}

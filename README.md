@@ -1,10 +1,10 @@
 # uci-blood
 
 A parser for the [Universal Chess Interface](https://backscattering.de/chess/uci/)
-written in [Blood](https://github.com/anomalyco/blood). It reads engine output
+written in [Blood](https://github.com/anomalyco/blood). It parses individual engine lines
 without allocating heap memory.
 
-Version 0.5 reads engine messages in batches, tracks protocol state and
+Version 0.6 reads engine messages in batches, tracks protocol state and
 reads and writes GUI commands.
 The [roadmap](docs/roadmap.md) covers
 the rest of the protocol. Blood is pre-alpha, so this package pins 0.0.26, and
@@ -13,7 +13,7 @@ its API can change before 1.0.
 ## Install
 
 The command below installs the last tagged release. The examples use the
-unreleased 0.5 API. To verify them, run
+unreleased 0.6 API. To verify them, run
 `blood test` in this checkout.
 
 ```sh
@@ -117,6 +117,39 @@ non-coordinate token. A PV ends this scan too.
   malformed move, or `value`, `code` or `moves` as a word that would end the text early.
 
 Nothing here checks whether moves are legal or a FEN is valid.
+
+## Client
+
+`client/` is a second package, `uci_client`. It starts an engine and exchanges lines
+with it. The search API uses the session reducer. `Connection` is linear, so code that forgets
+to close an engine doesn't compile.
+
+```blood
+provide { uci_client.Engine.Live, std.sys.SystemProcess } {
+    let c = uci_client.Engine.start(uci_client.Command.new("stockfish"))?
+    defer { let _ = uci_client.Engine.close(move c, 1_000_000_000) }
+    uci_client.handshake(mut c, 1, 5_000_000_000)?
+    let result = uci_client.search(mut c, "position startpos", "go depth 8",
+        5_000_000_000, 500_000_000, .None)?
+    assert !result.best.is_empty()
+}
+```
+
+The caller owns the connection. Use one task per engine. Do not mix manual
+commands with handshake and search. Pass complete lines without CR, LF or NUL.
+The handshake sets Threads before isready unless the count is zero. Search
+keeps one owned line and Info per MultiPV rank. An absent ponder is empty.
+A timeout or cancellation attempts stop and waits for bestmove for the grace
+interval. Close on failure. Only a drained search can be reused. Deadlines
+and grace periods are in nanoseconds. Cleanup requires the owner to run its
+deferred close. Abrupt host termination and detached helpers are outside
+the process group guarantee.
+
+To run the optional real-engine smoke test, set UCI_STOCKFISH to the executable
+path and run `BLOOD_NO_VERDICT_CACHE=1 blood test -k "live Stockfish"`.
+
+In tests, provide `uci_client.Engine.Replay(script)` instead: no process runs, and
+time is virtual. The [plan](docs/plans/0.6-client.md) lists the rules and limits.
 
 ## Develop
 
