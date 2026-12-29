@@ -1,0 +1,95 @@
+namespace uci_tools.session
+
+@derive(Copy)
+priv struct Protocol {}
+
+@derive(Copy, Eq, Hash)
+priv enum Predicate { Settled }
+
+@derive(Copy, Eq, Hash)
+priv enum Law { Completion }
+
+priv fn pending(p: uci.session.Phase) -> bool {
+    p == .Searching || p == .Stopping
+}
+
+// Check the contract by output, independently of the event dispatch in step.
+priv fn legal(p: uci.session.Phase, e: uci.session.Event) -> bool {
+    let t = uci.session.step(p, e)
+    let lost = e == .Exit || e == .Deadline
+    match t.effect {
+        .SendUci => false,
+        .SendIsReady => p == .Starting && e == .UciOk && t.phase == .Syncing,
+        .SendGo => p == .Idle && e == .Go && t.phase == .Searching,
+        .SendStop => p == .Searching && e == .Stop && t.phase == .Stopping,
+        .ReportBestMove => pending(p) && e == .BestMove && t.phase == .Idle,
+        .ReportError => p != .Dead && lost && t.phase == .Dead,
+        .Ignore => match p {
+            .Dead => t.phase == .Dead,
+            .Starting => !lost && e != .UciOk && t.phase == p,
+            .Syncing => !lost && (if e == .ReadyOk { t.phase == .Idle } else { t.phase == p }),
+            .Idle => !lost && e != .Go && t.phase == p,
+            .Searching => !lost && e != .BestMove && e != .Stop && t.phase == p,
+            .Stopping => !lost && e != .BestMove && t.phase == p,
+        },
+    }
+}
+
+impl verify.Model<uci.session.Phase, uci.session.Event> for Protocol {
+    fn init(_m: Self, mut out: Vec<uci.session.Phase>) {
+        out.push(uci.session.start().phase)
+    }
+
+    fn actions(_m: Self, _p: uci.session.Phase, mut out: Vec<uci.session.Event>) {
+        out.push(.UciOk)
+        out.push(.ReadyOk)
+        out.push(.Go)
+        out.push(.Stop)
+        out.push(.BestMove)
+        out.push(.Exit)
+        out.push(.Deadline)
+    }
+
+    fn step(_m: Self, p: uci.session.Phase, e: uci.session.Event) -> Option<uci.session.Phase> {
+        .Some(uci.session.step(p, e).phase)
+    }
+
+    fn check(m: Self, p: uci.session.Phase, mut broken: Vec<verify.FailureId>) {
+        let events: Vec<uci.session.Event> = []
+        verify.Model.actions(m, p, mut events)
+        for e in events {
+            if !legal(p, e) {
+                broken.push(verify.FailureId.invariant("session", .Custom("illegal transition")))
+            }
+        }
+    }
+}
+
+impl verify.Temporal<uci.session.Phase, uci.session.Event, Predicate, Law> for Protocol {
+    fn law(_m: Self, e: uci.session.Event) -> Option<Law> {
+        match e {
+            .BestMove | .Exit | .Deadline => .Some(.Completion),
+            _ => .None,
+        }
+    }
+
+    fn holds(_m: Self, _pred: Predicate, p: uci.session.Phase) -> bool {
+        !pending(p)
+    }
+
+    fn properties(_m: Self, mut props: Vec<verify.Property<Predicate>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.AlwaysEventually { pred: .Settled })
+        fair.push(.Weak { law: .Completion })
+    }
+}
+
+test "session safety and fair completion are Proved" {
+    let initial = uci.session.start()
+    assert initial.phase == .Starting && initial.effect == .SendUci
+    let spec = verify.spec<Protocol, uci.session.Phase, uci.session.Event>(Protocol {})
+    let graph = spec.try_explore(.{})
+    graph.verdict.assert_proved()
+    assert graph.space.states_len() == 6
+    assert graph.space.generated_edges() == 42
+    spec.try_liveness(graph.space, .{}).assert_proved()
+}
