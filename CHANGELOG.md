@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0 (unreleased)
+
+- Added ordered engine pool searches and parallel transcript parsing.
+
 ## 0.6.0 (unreleased)
 
 - Added a separate uci_client package with live and replay transports,

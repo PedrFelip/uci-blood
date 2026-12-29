@@ -11,7 +11,7 @@ must pass before release.
 | [0.4](plans/0.4-command.md) ✅ | `command` | Read and write `position`, `go`, `setoption` and the other GUI commands | Written commands read back to the same value |
 | [0.5](plans/0.5-stream.md) ✅ | `stream`, `session` | Batches from arbitrary byte chunks, and the protocol state machine | Same result for any chunk split, [session model](plans/0.5-session.md) reported as `Proved` under fair completion |
 | [0.6](plans/0.6-client.md) | `uci_client` | Start and control one engine, with timeouts, cancellation and a replay engine for tests | No process left behind on any exit path |
-| 0.7 | `uci_client` | Engine pool and parallel transcript reading | Pool never exceeds its limits, output keeps input order |
+| [0.7](plans/0.7-pool.md) ✅ | `uci_client` | Engine pool and parallel transcript reading | Pool never exceeds its limits, output keeps input order |
 | 1.0 | | Transcripts from other engines, stable documented API | |
 
 From 0.2, CI rejects allocations, buffer copies, missing benchmarks and instruction
