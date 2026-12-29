@@ -1,0 +1,32 @@
+/// Lines copied from `fixtures/multi.uci`. Run with `blood bench`.
+namespace uci_tools.bench
+
+const HEADERS: [str; 2] = [
+    "info depth 5 seldepth 12 multipv 3 score cp 21 wdl 42 950 8 nodes 7975 nps 1139285 hashfull 1 tbhits 0 time 7 pv f1e2 g8f6 b1c3 e7e6",
+    "info depth 12 seldepth 13 multipv 1 score cp 37 wdl 75 921 4 nodes 107461 nps 918470 hashfull 25 tbhits 0 time 117 pv d2d4 c5d4 f3d4 g8f6 b1c3 e7e5 d4f5 c8f5 e4f5 d6d5 c1g5",
+]
+const REPLIES: [str; 2] = ["bestmove d2d4 ponder c5d4", "bestmove e7e8q"]
+
+pub fn bench_info(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    let i: u64 = 0
+    while b.step() {
+        if uci.parse_info(HEADERS[i % 2]) is .Some(h) {
+            acc = acc.wrapping_add(h.depth + (h.nodes ?? 0))
+        }
+        i += 1
+    }
+    acc
+}
+
+pub fn bench_bestmove(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    let i: u64 = 0
+    while b.step() {
+        if uci.parse_bestmove(REPLIES[i % 2]) is .Some(m) {
+            acc = acc.wrapping_add(m.best.end)
+        }
+        i += 1
+    }
+    acc
+}

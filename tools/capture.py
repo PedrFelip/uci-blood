@@ -3,8 +3,8 @@ from pathlib import Path
 import subprocess
 import sys
 
-root = Path(__file__).resolve().parent
-engine = sys.argv[1] if len(sys.argv) > 1 else root.parents[1] / "binaries/stockfish-x86_64-unknown-linux-gnu"
+root = Path(__file__).resolve().parents[1]
+engine = sys.argv[1] if len(sys.argv) > 1 else "stockfish"
 cases = [
     ("start", "startpos", 1, 14),
     ("multi", "startpos moves e2e4 c7c5 g1f3 d7d6", 4, 12),

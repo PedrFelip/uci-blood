@@ -1,77 +1,72 @@
-# UCI in Blood
+# uci-blood
 
-Run from this directory with Blood 0.0.20 and Cargo.
+A parser for the [Universal Chess Interface](https://backscattering.de/chess/uci/)
+written in [Blood](https://github.com/anomalyco/blood). It reads engine output
+without allocating heap memory.
+
+Version 0.1 reads `info` and `bestmove`. The [roadmap](docs/roadmap.md) covers
+the rest of the protocol. Blood is pre-alpha, so this package pins 0.0.26, and
+its API can change before 1.0.
+
+## Install
 
 ```sh
-blood test
-blood check
-blood lint
-./compare.sh
+blood pkg add github:PedrFelip/uci-blood@v0.1.0 --name uci
 ```
 
-Pass one complete engine line to `uci.parse_info` or `uci.parse_bestmove`.
-Both return an option. Slice the original string with `line[span.start..span.end]`
-for a PV, best move or ponder move. Offsets are bytes and the end is exclusive.
-The caller keeps the original line. No board legality checks are performed.
+## Use
 
-Info accepts partial updates, defaults depth to 0 and MultiPV to 1, skips
-unknown tokens, stops at string and treats the rest after pv as opaque text.
-Invalid depth, rank or score rejects the line. Malformed nodes/time are skipped
-without consuming the next keyword. An empty PV is treated as absent. Duplicate
-scores and repeated or misplaced bounds are rejected. A valid best move survives
-a malformed suffix, with ponder omitted. Scores retain signed mate
-distances or centipawns. Bestmove accepts coordinate moves, 0000 and (none).
+Pass one complete line. Both functions return an option.
 
-The [benchmark and integration decision](RESULTS.md) explains the measured
-workloads, per-round results and limitations. The Linux x86-64-v3 comparison
-script uses engineroom-metrics and checks both runtimes for allocations.
+```blood
+let line = "info depth 24 score cp -37 pv e2e4 e7e5"
+if uci.parse_info(line) is .Some(info) {
+    // info.depth == 24, info.score is .Some(.Cp(-37))
+    if info.pv is .Some(pv) {
+        let moves = line[pv.start..pv.end] // "e2e4 e7e5"
+    }
+}
+```
 
-## Differential replay
+The PV, best move and ponder move are byte ranges into your line, with an
+exclusive end, so keep the line while you use them.
 
-Run `cargo test --test replay -- --nocapture` with Blood on PATH. No engine
-is required for replay. The four captured fixtures contain Stockfish 19 search output
-with WDL enabled, captured from the bundled Linux binary. Run
-`python3 capture.py` or `python3 capture.py /path/to/stockfish` to replace them.
-Timing, processor diagnostics and search results can vary. Review changes
-before committing. The corpus expects exact evaluations and info strings.
+## Behavior
 
-The test compares depth, MultiPV rank, score and the full PV to EngineRoom's
-public Rust parse_info. Only the replay adapter converts signed mate distances
-to EngineRoom's centipawn encoding (including mate 0). Nodes and time are
-checked against the original tokens, treating missing fields as zero.
-Best moves and ponder moves must round-trip. Diagnostic strings must stay
-unscored. The additional synthetic bounds and recovery fixtures exercise aspiration
-failures, malformed optional fields, mate encoding limits and broken ponder.
+`parse_info`
 
-## Property tests
+- Reads depth, MultiPV rank, score, bound, nodes, time and PV. Depth defaults
+  to 0 and rank to 1.
+- Skips every other field, including `seldepth`, `nps`, `hashfull`, `tbhits`
+  and `wdl`. Version 0.2 adds these.
+- Returns `.None` for an invalid depth, rank or score, a second score, or a
+  bound with no score before it.
+- Ignores malformed `nodes` and `time` values and keeps the rest of the line.
+- Stops at `string`. Everything after `pv` is returned as is.
 
-Run `blood test -k generated --seeds 256` for 32 iterations per seed in each
-of three properties. Use `blood test -k generated --seed 17` to reproduce one
-seed. The suite generates typed headers, UTF-8 tails and promotion/ponder
-spans. The release harness fails on any measured Blood heap allocation.
+`parse_bestmove`
 
-## Rust automatic review and checkpoints
+- Accepts coordinate moves, `0000` and `(none)`.
+- Keeps a valid best move when the ponder move is malformed.
 
-Run `cargo test --release --locked --test pipeline` to check serialized
-final-result parity. To measure, run
-`taskset -c 2 cargo test --release --locked --test pipeline -- --ignored --nocapture`.
-Set ENGINE_ROOM_METRICS_OUT to a fresh path for JSONL.
+Neither function checks whether moves are legal.
 
-The benchmark replays 53 captured Stockfish 19 lines after 1.e4 c5 2.Nf3 d6
-with four variations and twelve depths. A current-thread Tokio runtime
-alternates the order of two modes. Five warmup pairs precede 100 measured
-pairs of 64 searches. Each sample is a batch average per replay.
-The observed path holds its receiver until bestmove without reading it,
-as the previous automatic queue did. The final-only path calls evaluate
-with Mode::Time and no history, which uses the same internal search as
-the new queue. Both include owned input lines, async port calls and result
-destruction. Neither includes engine computation, worker dispatch, SAN,
-persistence or scheduler cache lookups.
+## Develop
 
-| Mode | p50 µs | p95 µs | Allocations | Bytes requested |
-|---|---:|---:|---:|---:|
-| With checkpoints | 31.995 | 35.398 | 222 | 15,451 |
-| Final only | 17.549 | 19.123 | 127 | 9,155 |
+```sh
+blood check
+blood lint
+blood test
+blood test --seeds 256 # property tests only
+blood bench
+```
 
-[Raw measurements](pipeline.jsonl). These numbers describe the cost of
-processing the transcript, not the duration of a Stockfish search.
+`fixtures/*.uci` holds four Stockfish 19 searches and two handwritten files of
+edge cases. `fixtures/*.expected` holds the parser's reviewed output, which was
+checked against [EngineRoom](https://github.com/PedrFelip/EngineRoom)'s Rust
+parser. To capture new searches, run `python3 tools/capture.py /path/to/stockfish`.
+Results vary between runs, so review the fixtures and update the expected output.
+
+## License
+
+[MIT](LICENSE)

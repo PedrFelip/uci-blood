@@ -1,0 +1,16 @@
+namespace uci_tools.replay
+
+test "captured transcripts match the reviewed output" {
+    provide { std.sys.Host } {
+        for name in ["start", "multi", "mate", "terminal", "bounds", "recovery"] {
+            let input = std.sys.Fs.read_text("fixtures/$name.uci")?
+            let want = std.sys.Fs.read_text("fixtures/$name.expected")?
+            let got = ""
+            for line in input.lines() {
+                got.push(render(line))
+                got.push("\n")
+            }
+            assert got == want
+        }
+    }
+}

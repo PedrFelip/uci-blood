@@ -1,6 +1,6 @@
-namespace uci.replay
+namespace uci_tools.replay
 
-priv fn render(line: str) -> str {
+pub fn render(line: str) -> str {
     if uci.parse_bestmove(line) is .Some(m) {
         let best = line[m.best.start..m.best.end]
         if m.ponder is .Some(p) {
