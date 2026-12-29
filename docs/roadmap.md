@@ -8,7 +8,7 @@ must pass before release.
 | 0.1 ✅ | | Own repository, CI and docs | Existing behavior unchanged |
 | [0.2](plans/0.2-info.md) ✅ | `scan`, `info` | Byte input, SIMD token scanner, 64-byte `Info` with `seldepth`, `nps`, `hashfull`, `tbhits` and `wdl`, plus the rarer fields as ranges | At most 160 ns per captured Stockfish line on the reference machine, 0 heap allocations, every difference from 0.1 listed |
 | [0.3](plans/0.3-message.md) ✅ | `message` | `parse(line)` and every engine message: `id`, `option`, `uciok`, `readyok`, `copyprotection`, `registration` | 0 allocations, fuzzing finds no traps |
-| 0.4 | `command` | Read and write `position`, `go`, `setoption` and the other GUI commands | Written commands read back to the same value |
+| [0.4](plans/0.4-command.md) ✅ | `command` | Read and write `position`, `go`, `setoption` and the other GUI commands | Written commands read back to the same value |
 | 0.5 | `stream`, `session` | Batches from arbitrary byte chunks, and the protocol state machine | Same result for any chunk split, session model reported as `Proved` |
 | 0.6 | `uci_client` | Start and control one engine, with timeouts, cancellation and a replay engine for tests | No process left behind on any exit path |
 | 0.7 | `uci_client` | Engine pool and parallel transcript reading | Pool never exceeds its limits, output keeps input order |

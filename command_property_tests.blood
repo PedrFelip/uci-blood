@@ -1,0 +1,124 @@
+namespace uci
+
+const WORDS: [str; 34] = [
+    "uci", "debug", "on", "off", "isready", "setoption", "name", "value", "register", "later", "code",
+    "ucinewgame", "position", "fen", "startpos", "moves", "go", "searchmoves", "ponder", "wtime", "btime",
+    "winc", "binc", "movestogo", "depth", "nodes", "mate", "movetime", "infinite", "stop", "ponderhit",
+    "quit", "e2e4", "a7a8q",
+]
+const EXTRA: [str; 8] = ["0", "-1", "42", "18446744073709551615", "18446744073709551616", "Hash", "\n", "e9e9"]
+const GAPS: [str; 5] = [" ", "  ", "\t", "\r", "\n"]
+
+priv fn word_soup(mut t: std.Tape, count: u64) -> str {
+    let s = ""
+    for _ in 0..count {
+        s.push(if t.pick(3) == 0 { EXTRA[t.pick(8)] } else { WORDS[t.pick(34)] })
+        s.push(if t.pick(40) == 0 { GAPS[t.pick(5)] } else { " " })
+    }
+    s
+}
+
+/// Plain words with inner gaps, never a keyword.
+priv fn plain_text(mut t: std.Tape) -> str {
+    let s = "x${t.pick(1000)}"
+    for _ in 0..t.pick(5) {
+        s.push(GAPS[t.pick(3)])
+        s.push("♞${t.pick(1000)}")
+    }
+    s
+}
+
+priv fn move_list(mut t: std.Tape, count: u64) -> str {
+    let files = ["a", "b", "c", "d", "e", "f", "g", "h"]
+    let promotions = ["", "q", "r", "b", "n"]
+    let s = ""
+    for i in 0..count {
+        if i > 0 { s.push(GAPS[t.pick(3)]) }
+        s.push("${files[t.pick(8)]}${t.pick(8) + 1}${files[t.pick(8)]}${t.pick(8) + 1}${promotions[t.pick(5)]}")
+    }
+    s
+}
+
+priv fn maybe_u64(mut t: std.Tape) -> Option<u64> { if t.bool() { .Some(t.draw<u64>()) } else { .None } }
+priv fn maybe_i64(mut t: std.Tape) -> Option<i64> { if t.bool() { .Some(t.draw<i64>()) } else { .None } }
+priv fn maybe_u32(mut t: std.Tape) -> Option<u32> { if t.bool() { .Some(t.draw<u32>()) } else { .None } }
+
+/// `c` is written as exactly one line that reads back equal, after what is already there.
+priv fn round_trips(c: Command) -> bool {
+    let out = std.bytes.Bytes.new()
+    out.push_str("stop\n")
+    if (try write_command(mut out, c)).is_err() { return false }
+    let line = out.view_of()[5..]
+    let feed = std.bytes.find_byte(line, 0, line.len, '\n')
+    feed + 1 == line.len && parse_command(line) == .Some(c)
+}
+
+/// `c` reads back equal, or it is refused without touching the buffer.
+priv fn round_trips_or_refused(c: Command) -> bool {
+    let out = std.bytes.Bytes.new()
+    if (try write_command(mut out, c)).is_err() { return out.is_empty() }
+    parse_command(out.view_of()) == .Some(c)
+}
+
+test "every generated command reads back equal" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    for _ in 0..16 {
+        let a = plain_text(mut t)
+        let b = plain_text(mut t)
+        let count = t.pick(6)
+        let list = move_list(mut t, count)
+        for c in [Command.Uci, .IsReady, .RegisterLater, .NewGame, .Stop, .PonderHit, .Quit] {
+            assert round_trips(c)
+        }
+        assert round_trips(.Debug(t.bool()))
+        assert round_trips(.SetOption { name: a, value: .None })
+        assert round_trips(.SetOption { name: a, value: .Some("") })
+        assert round_trips(.SetOption { name: a, value: .Some(b) })
+        assert round_trips(.Register { name: a, code: b })
+        assert round_trips(.Position { fen: "", moves: list })
+        assert round_trips(.Position { fen: a, moves: list })
+        assert round_trips(.Go(.{
+            searchmoves: list, ponder: t.bool(), infinite: t.bool(),
+            wtime: maybe_i64(mut t), btime: maybe_i64(mut t), winc: maybe_u64(mut t), binc: maybe_u64(mut t),
+            movestogo: maybe_u32(mut t), depth: maybe_u32(mut t), nodes: maybe_u64(mut t),
+            mate: maybe_u32(mut t), movetime: maybe_u64(mut t),
+        }))
+    }
+}
+
+test "whatever reads also writes and reads back equal" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let prefixes = ["", "setoption name ", "register name ", "position startpos moves ", "position fen ", "go "]
+    let read: u64 = 0
+    for _ in 0..32 {
+        let count = t.pick(12)
+        let line = "${prefixes[t.pick(6)]}${word_soup(mut t, count)}"
+        if parse_command(line) is .Some(c) { read += 1; assert round_trips(c) }
+        let b = std.bytes.of_str(prefixes[t.pick(6)])
+        for _ in 0..t.pick(100) { b.push(t.draw<u8>()) }
+        if parse_command(b) is .Some(c) { read += 1; assert round_trips(c) }
+    }
+    assert read > 0
+}
+
+test "arbitrary text reads back equal or is refused" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    for _ in 0..32 {
+        let count = t.pick(5)
+        let soup = word_soup(mut t, count)
+        // Without this most samples end in a space and are refused early.
+        let text = if t.pick(4) == 0 { soup } else { soup.trim() }
+        let raw: Vec<u8> = []
+        for _ in 0..t.pick(12) { raw.push(t.draw<u8>()) }
+        for bytes in [std.bytes.of_str(text), raw.clone()] {
+            assert round_trips_or_refused(.SetOption { name: bytes, value: .None })
+            assert round_trips_or_refused(.SetOption { name: "x", value: .Some(bytes) })
+            assert round_trips_or_refused(.SetOption { name: bytes, value: .Some(bytes) })
+            assert round_trips_or_refused(.Register { name: bytes, code: "x" })
+            assert round_trips_or_refused(.Register { name: "x", code: bytes })
+            assert round_trips_or_refused(.Position { fen: bytes, moves: "" })
+            assert round_trips_or_refused(.Position { fen: "", moves: bytes })
+            assert round_trips_or_refused(.Go(.{ searchmoves: bytes }))
+        }
+    }
+}

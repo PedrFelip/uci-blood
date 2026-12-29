@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+
+- `parse_command` and `write_command` read and write every GUI command: `uci`,
+  `debug`, `isready`, `setoption`, `register`, `ucinewgame`, `position`, `go`,
+  `stop`, `ponderhit` and `quit`. Both use the new `Command` and `Go` types.
+- A written command reads back to the same value. Text that wouldn't, such as an
+  option value with a line feed, fails with `InvalidCommand` and leaves the output
+  buffer unchanged.
+- Existing parsers are unchanged.
+
 ## 0.3.0
 
 - Added `parse` and `Message` for all engine output, including option

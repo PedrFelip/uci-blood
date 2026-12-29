@@ -1,0 +1,154 @@
+namespace uci
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn checked_command(line: [u8]) -> Option<Command> { parse_command(line) }
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn checked_write(mut out: std.bytes.Bytes, c: Command) fails { InvalidCommand } {
+    write_command(mut out, c)?
+}
+
+/// `line` reads as `c`, and `c` writes `line` back.
+priv fn both_ways(line: str, c: Command) -> bool {
+    let out = std.bytes.Bytes.with_capacity(512)
+    if (try checked_write(mut out, c)).is_err() { return false }
+    checked_command(line) == .Some(c) && std.slice.eq(out.view_of(), std.bytes.of_str("$line\n"))
+}
+
+priv fn refused(c: Command) -> bool {
+    let out = std.bytes.Bytes.with_capacity(512)
+    out.push_str("stop\n")
+    let failed = (try checked_write(mut out, c)).is_err()
+    failed && std.slice.eq(out.view_of(), std.bytes.of_str("stop\n"))
+}
+
+test "commands without arguments" {
+    assert both_ways("uci", .Uci)
+    assert both_ways("isready", .IsReady)
+    assert both_ways("ucinewgame", .NewGame)
+    assert both_ways("stop", .Stop)
+    assert both_ways("ponderhit", .PonderHit)
+    assert both_ways("quit", .Quit)
+    assert checked_command("\t stop  now\r\n") == .Some(.Stop)
+    for bad in ["", " \r\n", "uc", "ucix", "UCI", "joho", "readyok"] {
+        assert checked_command(bad).is_none()
+    }
+}
+
+test "debug needs on or off" {
+    assert both_ways("debug on", .Debug(true))
+    assert both_ways("debug off", .Debug(false))
+    for bad in ["debug", "debug yes", "debug onn"] { assert checked_command(bad).is_none() }
+}
+
+test "setoption keeps names and values with spaces" {
+    assert both_ways("setoption name Clear Hash", .SetOption { name: "Clear Hash", value: .None })
+    assert both_ways("setoption name Hash value 128", .SetOption { name: "Hash", value: .Some("128") })
+    assert checked_command("setoption name Style value  ") == .Some(.SetOption { name: "Style", value: .Some("") })
+    assert both_ways("setoption name Style value", .SetOption { name: "Style", value: .Some("") })
+    assert both_ways("setoption name Style value value", .SetOption { name: "Style", value: .Some("value") })
+    assert both_ways("setoption name name value c:\\chess  tb\\5", .SetOption { name: "name", value: .Some("c:\\chess  tb\\5") })
+    assert checked_command(" setoption  name  Skill  Level  value  3 \r\n")
+        == .Some(.SetOption { name: "Skill  Level", value: .Some("3") })
+    for bad in ["setoption", "setoption name", "setoption name value 3", "setoption Hash value 3"] {
+        assert checked_command(bad).is_none()
+    }
+}
+
+test "register now or later" {
+    assert both_ways("register later", .RegisterLater)
+    assert both_ways("register name Stefan MK code 4359 874324", .Register { name: "Stefan MK", code: "4359 874324" })
+    for bad in ["register", "register now", "register name", "register name A", "register name A code", "register name code 1"] {
+        assert checked_command(bad).is_none()
+    }
+}
+
+test "position from the start or a FEN" {
+    let fen = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"
+    assert both_ways("position startpos", .Position { fen: "", moves: "" })
+    assert both_ways("position startpos moves e2e4 e7e5", .Position { fen: "", moves: "e2e4 e7e5" })
+    assert both_ways("position fen $fen", .Position { fen: fen, moves: "" })
+    assert both_ways("position fen $fen moves e1g1 a7a8q", .Position { fen: fen, moves: "e1g1 a7a8q" })
+    assert checked_command("position startpos moves \r\n") == .Some(.Position { fen: "", moves: "" })
+    assert checked_command("position x startpos y moves e2e4") == .Some(.Position { fen: "", moves: "e2e4" })
+}
+
+test "a damaged position is rejected instead of shortened" {
+    assert checked_command("position startpos moves e2e4 e7e5").is_some()
+    for bad in ["position", "position e2e4", "position fen", "position fen moves e2e4", "position moves e2e4",
+                "position startpos moves e2e4 e7e9", "position startpos moves e2e4 e7e5x", "position startpos moves 0000"] {
+        assert checked_command(bad).is_none()
+    }
+}
+
+test "every go limit" {
+    assert both_ways("go", .Go(.{}))
+    assert both_ways("go infinite", .Go(.{ infinite: true }))
+    assert both_ways("go ponder wtime 0 btime -5 winc 1 binc 2 movestogo 40", .Go(.{
+        ponder: true, wtime: .Some(0), btime: .Some(-5), winc: .Some(1), binc: .Some(2), movestogo: .Some(40),
+    }))
+    assert both_ways("go depth 7 nodes 8 mate 3 movetime 1000 searchmoves e2e4 d2d4", .Go(.{
+        depth: .Some(7), nodes: .Some(8), mate: .Some(3), movetime: .Some(1000), searchmoves: "e2e4 d2d4",
+    }))
+    assert checked_command("go searchmoves e2e4  d2d4 infinite") == .Some(.Go(.{ infinite: true, searchmoves: "e2e4  d2d4" }))
+    assert checked_command("go fast depth 3 depth 9 depths 1") == .Some(.Go(.{ depth: .Some(9) }))
+}
+
+test "numeric go limits" {
+    assert both_ways("go wtime -9223372036854775808 btime 9223372036854775807", .Go(.{
+        wtime: .Some(-9223372036854775808), btime: .Some(9223372036854775807),
+    }))
+    assert both_ways("go winc 18446744073709551615 depth 4294967295", .Go(.{
+        winc: .Some(std.u64.MAX), depth: .Some(4294967295),
+    }))
+    for bad in ["wtime 9223372036854775808", "btime -9223372036854775809", "winc -1", "binc 18446744073709551616",
+                "movestogo 4294967296", "depth 4294967296", "mate 4294967296", "nodes 1x", "movetime",
+                "depth infinite", "wtime -", "searchmoves", "searchmoves infinite"] {
+        assert checked_command("go $bad").is_none()
+    }
+}
+
+test "a line holds one command" {
+    for bad in ["setoption name A value b\nquit", "setoption name A\rB", "position startpos\nmoves e2e4", "stop\nquit"] {
+        assert checked_command(bad).is_none()
+    }
+    for text in ["x\nquit", "x\rquit"] {
+        assert refused(.SetOption { name: text, value: .None })
+        assert refused(.SetOption { name: "A", value: .Some(text) })
+        assert refused(.Register { name: text, code: "1" })
+        assert refused(.Register { name: "A", code: text })
+        assert refused(.Position { fen: text, moves: "" })
+    }
+    assert refused(.Position { fen: "", moves: "e2e4\ne7e5" })
+    assert refused(.Go(.{ searchmoves: "e2e4\ne7e5" }))
+}
+
+test "text that would read back differently is refused" {
+    for name in ["", " A", "A ", "value", "A value B"] { assert refused(.SetOption { name: name, value: .None }) }
+    for value in [" ", " 1", "1\t"] { assert refused(.SetOption { name: "A", value: .Some(value) }) }
+    for name in ["", "A ", "A code B"] { assert refused(.Register { name: name, code: "1" }) }
+    for code in ["", " 1"] { assert refused(.Register { name: "A", code: code }) }
+    for fen in [" ", "8/8 ", "8/8 moves w"] { assert refused(.Position { fen: fen, moves: "" }) }
+    for moves in [" ", "e2e4 ", "e2e9", "0000", "e2e4 depth 3"] {
+        assert refused(.Position { fen: "", moves: moves })
+        assert refused(.Go(.{ searchmoves: moves }))
+    }
+}
+
+test "text may hold keywords and bytes that are not UTF-8" {
+    let name: [u8; 3] = [255, 0, 254]
+    let c: Command = .SetOption { name: name, value: .Some("name value code moves") }
+    let out = std.bytes.Bytes.with_capacity(512)
+    checked_write(mut out, c)?
+    assert checked_command(out.view_of()) == .Some(c)
+    assert both_ways("setoption name values", .SetOption { name: "values", value: .None })
+}
+
+test "README command example" {
+    let out = std.bytes.Bytes.with_capacity(256)
+    uci.write_command(mut out, .Position { fen: "", moves: "e2e4 e7e5" })?
+    uci.write_command(mut out, .Go(.{ wtime: .Some(60000), btime: .Some(58000) }))?
+    assert out.to_str()? == "position startpos moves e2e4 e7e5\ngo wtime 60000 btime 58000\n"
+    let assert .Some(.SetOption { name, value }) = uci.parse_command("setoption name Hash value 128")
+    assert (std.text.from_utf8_slice(name) ?? "") == "Hash" && value.is_some()
+}
