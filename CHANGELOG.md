@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- Added `parse` and `Message` for all engine output, including option
+  declarations with lazy combo choices. Existing parsers are unchanged.
+
 ## 0.2.0
 
 - All parsers take bytes (`[u8]`). Strings still work. Invalid UTF-8 is accepted.
