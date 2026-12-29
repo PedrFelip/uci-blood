@@ -1,0 +1,89 @@
+namespace uci_client
+
+priv fn batch_pool(cpu: u32, threads: u32) -> Pool {
+    Pool { cpu: cpu, threads: threads, timeout_ns: 3 * SEC, grace_ns: SEC }
+}
+
+test "pool divides before limiting workers even at maximum width" {
+    assert (batch_pool(0, 1).capacity(1) ?? 99) == 99
+    assert (batch_pool(1, 0).capacity(1) ?? 99) == 99
+    assert (batch_pool(1, 2).capacity(1) ?? 99) == 99
+    assert batch_pool(5, 2).capacity(10)? == 2
+    assert batch_pool(std.u32.MAX, std.u32.MAX).capacity(std.u64.MAX)? == 1
+}
+
+priv fn job(m: str) -> Job { Job { position: "position startpos moves $m", go: "go depth 1" } }
+
+priv fn best_of(r: Result<SearchResult, EngineError>) -> str {
+    match r { .Ok(s) => s.best.clone(), .Err(_) => "error" }
+}
+
+test "pool preserves every start failure and handles empty input" {
+    provide { Engine.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let p = batch_pool(2, 1)
+        let cmd = Command.new("/no/such/uci-engine")
+        assert p.run(cmd, [])?.is_empty()
+        let rows = p.run(cmd, [job("e2e4"), job("d2d4"), job("c2c4")])?
+        assert rows.len() == 3
+        for r in rows { assert r is .Err(.StartFailed { .. }) }
+    }
+}
+
+priv const MINI: str = "while read -r l; do case $$l in uci) echo uciok;; 'setoption name Threads value 2') ok=yes;; isready) echo readyok;; position*) m=$${l##* };; go*) test \"$$ok\" = yes || exit 1; case $$m in e2e4) sleep 0.1;; a2a3) exit 1;; esac; echo bestmove $$m;; quit) exit;; esac; done"
+
+test "pool returns slow and fast searches in input order and survives engine exit" {
+    provide { Engine.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let jobs = [job("e2e4"), job("d2d4"), job("a2a3"), job("c2c4")]
+        let rows = batch_pool(5, 2).run(sh(MINI), jobs)?
+        assert rows.len() == 4
+        assert best_of(rows[0]) == "e2e4"
+        assert best_of(rows[1]) == "d2d4"
+        assert best_of(rows[2]) == "error"
+        assert best_of(rows[3]) == "c2c4"
+    }
+}
+
+test "one worker reuses its process until failure and reaps both engines" {
+    provide { Engine.Live, std.sys.SystemProcess, std.tasks.PoolTasks, std.sys.Fs = std.sys.SystemFs } {
+        let (pid, nonce) = std.sys.Fs.temp_seed("uci-pool")
+        let path = "/tmp/uci-pool-$pid-$nonce"
+        let fd = std.sys.Fs.open(path, .CreateNew)?
+        std.sys.Fs.close(move fd)?
+        defer { std.sys.Fs.remove(path) ?? () }
+        let cmd = sh("echo $$$$ >> $path; $MINI")
+        let rows = batch_pool(2, 2).run(cmd, [job("d2d4"), job("a2a3"), job("c2c4")])?
+        let ids = std.sys.Fs.read_text(path)?.lines()
+        assert ids.len() == 2
+        for id in ids { assert is_gone(std.num.parse_u64(id)?) }
+        assert best_of(rows[0]) == "d2d4"
+        assert best_of(rows[1]) == "error"
+        assert best_of(rows[2]) == "c2c4"
+    }
+}
+
+test "pool reports handshake timeout for every queued job" {
+    provide { Engine.Replay(play([.Expect { line: "uci" }])), std.tasks.PoolTasks } {
+        let rows = batch_pool(2, 1).run(Command.new("silent"), [job("e2e4"), job("d2d4"), job("c2c4")])?
+        assert rows.len() == 3
+        for r in rows { assert r is .Err(.TimedOut) }
+    }
+}
+
+test "two CPU slots bound the number of engines across a longer batch" {
+    provide { Engine.Live, std.sys.SystemProcess, std.tasks.PoolTasks, std.sys.Fs = std.sys.SystemFs } {
+        let (pid, nonce) = std.sys.Fs.temp_seed("uci-workers")
+        let path = "/tmp/uci-workers-$pid-$nonce"
+        let fd = std.sys.Fs.open(path, .CreateNew)?
+        std.sys.Fs.close(move fd)?
+        defer { std.sys.Fs.remove(path) ?? () }
+        let cmd = sh("echo $$$$ >> $path; $MINI")
+        let jobs: Vec<Job> = []
+        for _ in 0..12 { jobs.push(job("d2d4")) }
+        let rows = batch_pool(5, 2).run(cmd, jobs)?
+        let ids = std.sys.Fs.read_text(path)?.lines()
+        assert ids.len() > 0 && ids.len() <= 2
+        for id in ids { assert is_gone(std.num.parse_u64(id)?) }
+        assert rows.len() == jobs.len()
+        for r in rows { assert best_of(r) == "d2d4" }
+    }
+}
