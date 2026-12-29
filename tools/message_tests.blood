@@ -1,0 +1,12 @@
+namespace uci_tools
+
+test "README message example" {
+    let line = "  id name Stockfish  19\r\n"
+    let assert .Some(.IdName(name)) = uci.parse(line)
+    assert (std.text.from_utf8_slice(name.of(line)) ?? "") == "Stockfish  19"
+    let combo = "option name Style type combo var Solid"
+    let assert .Some(.Option(o)) = uci.parse(combo)
+    let c = o.choices
+    let assert .Some(r) = c.next(combo)
+    assert (std.text.from_utf8_slice(r.of(combo)) ?? "") == "Solid"
+}

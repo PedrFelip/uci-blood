@@ -1,0 +1,62 @@
+namespace uci
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn checked_message(line: [u8]) -> Option<Message> { parse(line) }
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn choice(mut choices: Choices, line: [u8]) -> Option<Range> { choices.next(line) }
+
+test "engine messages" {
+    let line = "  id name Stockfish  19\r\n"
+    let assert .Some(.IdName(name)) = checked_message(line)
+    assert excerpt(line, name) == "Stockfish  19"
+    assert checked_message("id author A B") is .Some(.IdAuthor(_))
+    assert checked_message("uciok") is .Some(.UciOk)
+    assert checked_message("readyok") is .Some(.ReadyOk)
+    assert checked_message("copyprotection checking") is .Some(.CopyProtection(.Checking))
+    assert checked_message("registration ok") is .Some(.Registration(.Ok))
+    assert checked_message("registration error") is .Some(.Registration(.Error))
+    let assert .Some(.Info(i)) = checked_message("info nodes score cp 12")
+    assert i.score == 12
+    let assert .Some(.BestMove(m)) = checked_message("bestmove e2e4 ponder bad")
+    assert m.ponder.is_empty()
+    for bad in ["", "uciokx", "readyok extra", "registrationx ok", "copyprotection okx", "id name", "id other x", "info depth x", "bestmove x", "option name type spin", "option name X type spinx"] {
+        assert checked_message(bad).is_none()
+    }
+}
+
+test "engine options" {
+    let line = "option name Playing Style type combo default Very Solid var Very Solid var Fast  Attack "
+    let assert .Some(.Option(o)) = checked_message(line)
+    assert o.kind == .Combo && excerpt(line, o.name) == "Playing Style"
+    assert excerpt(line, o.default_value) == "Very Solid"
+    let c = o.choices
+    let assert .Some(a) = choice(mut c, line)
+    let assert .Some(b) = choice(mut c, line)
+    assert excerpt(line, a) == "Very Solid" && excerpt(line, b) == "Fast  Attack"
+    assert choice(mut c, line).is_none()
+    let assert .Some(.Option(s)) = checked_message("option name X type spin default 0 min -5 max 10")
+    assert s.kind == .Spin && s.min is .Some(-5) && s.max is .Some(10)
+    let assert .Some(.Option(x)) = checked_message("option name X type spin min max 2147483647")
+    assert x.min.is_none() && x.max is .Some(2147483647)
+    let path = "option name File type string default a var b min c"
+    let assert .Some(.Option(f)) = checked_message(path)
+    assert f.kind == .String && excerpt(path, f.default_value) == "a var b min c"
+    assert checked_message("option name Clear Hash type button").is_some()
+    assert checked_message("option name Ponder type check default true").is_some()
+}
+
+test "engine arbitrary bytes" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    for prefix in ["", "info ", "bestmove ", "id name ", "registration ", "copyprotection ", "option ", "option name X type spin min ", "option name X type combo var "] {
+        let b = std.bytes.of_str(prefix)
+        for _ in 0..t.pick(256) { b.push(t.draw<u8>()) }
+        let result = checked_message(b)
+        assert !prefix.starts_with("option name ") || result.is_some()
+        if result is .Some(.Option(o)) {
+            assert o.name.of(b).len > 0 && o.default_value.of(b).len <= b.len()
+            let c = o.choices
+            while choice(mut c, b) is .Some(r) { assert r.of(b).len > 0 }
+        }
+    }
+}

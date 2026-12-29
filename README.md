@@ -4,14 +4,14 @@ A parser for the [Universal Chess Interface](https://backscattering.de/chess/uci
 written in [Blood](https://github.com/anomalyco/blood). It reads engine output
 without allocating heap memory.
 
-Version 0.2 reads `info` and `bestmove`. The [roadmap](docs/roadmap.md) covers
+Version 0.3 reads all engine messages. The [roadmap](docs/roadmap.md) covers
 the rest of the protocol. Blood is pre-alpha, so this package pins 0.0.26, and
 its API can change before 1.0.
 
 ## Install
 
 ```sh
-blood pkg add github:PedrFelip/uci-blood@v0.2.0 --name uci
+blood pkg add github:PedrFelip/uci-blood@v0.3.0 --name uci
 ```
 
 ## Use
@@ -34,6 +34,29 @@ read bytes between its start and exclusive end.
 
 All parsers accept non-UTF-8 bytes, split on bytes 0 through 32, and reject
 lines longer than 4,294,967,295 bytes. See the [migration notes](CHANGELOG.md).
+
+`uci.parse(line) -> Option<uci.Message>` returns `.None` for unknown messages
+or invalid required fields. Match the payload as in this example.
+
+```blood
+let line = "  id name Stockfish  19\r\n"
+let assert .Some(.IdName(name)) = uci.parse(line)
+assert (std.text.from_utf8_slice(name.of(line)) ?? "") == "Stockfish  19"
+```
+
+- `.Info(Info)` and `.BestMove(BestMove)` follow the specialized parsers below.
+- `.IdName(Range)` and `.IdAuthor(Range)` preserve internal spacing and require
+  nonempty text. `.UciOk` and `.ReadyOk` stand alone.
+- `.CopyProtection(Status)` and `.Registration(Status)` require exactly one
+  status word (`.Checking`, `.Ok` or `.Error`).
+- `.Option(EngineOption)` requires a nonempty name before the first `type`
+  token and a known kind (`.Spin`, `.Check`, `.Button`, `.String` or `.Combo`).
+  Read `name` and `default_value` as ranges. Missing defaults are empty.
+  String defaults take the rest of the line, including literal `<empty>`.
+  Spin limits `min` and `max` are optional signed 32-bit values.
+  Combo defaults end at the first `var`. Copy `o.choices` into a local
+  `c` and call `c.next(line)` with the original line until it returns
+  `.None`. Each nonempty choice is a range and may contain spaces.
 
 `parse_info` returns a 64-byte record.
 

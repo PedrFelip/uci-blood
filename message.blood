@@ -1,0 +1,128 @@
+namespace uci
+
+@derive(Copy, Eq) pub enum Status { Checking, Ok, Error }
+@derive(Copy, Eq) pub enum OptionKind { Check, Spin, Combo, Button, String }
+
+@derive(Copy)
+pub enum Message {
+    Info(Info)
+    BestMove(BestMove)
+    IdName(Range)
+    IdAuthor(Range)
+    Option(EngineOption)
+    UciOk
+    ReadyOk
+    CopyProtection(Status)
+    Registration(Status)
+}
+
+@derive(Copy)
+pub struct EngineOption {
+    pub name: Range
+    pub kind: OptionKind
+    pub default_value: Range = .{}
+    pub min: Option<i32> = .None
+    pub max: Option<i32> = .None
+    pub choices: Choices = .{}
+}
+
+@derive(Copy)
+pub struct Choices { priv scan: Scan = .{}, priv active: bool = false }
+
+// Consume the delimiter but exclude it and surrounding whitespace from the range.
+priv fn until_word(line: [u8], mut s: Scan, key: str) -> Range {
+    let r = Range {}
+    loop {
+        let t = next_token(mut s, line)
+        if t.start == t.end || matches(line, t, key) { return r }
+        if r.is_empty() { r.start = t.start.to_u32() }
+        r.end = t.end.to_u32()
+    }
+}
+
+/// Pass the original option line on every call.
+pub fn Choices.next(mut c: Choices, line: [u8]) -> Option<Range> {
+    while c.active {
+        let r = until_word(line, mut c.scan, "var")
+        if !r.is_empty() { return .Some(r) }
+        let peek = c.scan
+        if next_edge(mut peek, line) == line.len { c.active = false }
+    }
+    .None
+}
+
+priv fn read_option(line: [u8], mut s: Scan) -> Option<Message> {
+    if !matches(line, next_token(mut s, line), "name") { return .None }
+    let name = until_word(line, mut s, "type")
+    if name.is_empty() { return .None }
+    let t = next_token(mut s, line)
+    let kind: OptionKind = if matches(line, t, "spin") { .Spin }
+        else if matches(line, t, "combo") { .Combo }
+        else if matches(line, t, "check") { .Check }
+        else if matches(line, t, "string") { .String }
+        else if matches(line, t, "button") { .Button }
+        else { return .None }
+    let o = EngineOption { name: name, kind: kind }
+    loop {
+        let key = next_token(mut s, line)
+        if key.start == key.end || kind == .Button { break }
+        if matches(line, key, "default") {
+            if kind == .String { o.default_value = rest(line, mut s); break }
+            if kind == .Combo {
+                o.default_value = until_word(line, mut s, "var")
+                o.choices = Choices { scan: s, active: true }
+                break
+            }
+            let before = s
+            let value = next_token(mut s, line)
+            if matches(line, value, "min") || matches(line, value, "max") { s = before }
+            else { o.default_value = token_range(value) }
+        } else if kind == .Combo && matches(line, key, "var") {
+            o.choices = Choices { scan: s, active: true }
+            break
+        } else if kind == .Spin && (matches(line, key, "min") || matches(line, key, "max")) {
+            let before = s
+            let n = int32(line, next_token(mut s, line))
+            if n.is_none() { s = before }
+            else if matches(line, key, "min") { o.min = n }
+            else { o.max = n }
+        }
+    }
+    .Some(.Option(o))
+}
+
+pub fn parse(line: [u8]) -> Option<Message> {
+    if line.len > 4294967295 { return .None }
+    let s = open_scan(line)
+    let head = next_token(mut s, line)
+    if matches(line, head, "info") {
+        let .Some(i) = parse_info(line) else { return .None }
+        return .Some(.Info(i))
+    }
+    if matches(line, head, "bestmove") {
+        let .Some(m) = parse_bestmove(line) else { return .None }
+        return .Some(.BestMove(m))
+    }
+    if matches(line, head, "option") { return read_option(line, mut s) }
+    let t = next_token(mut s, line)
+    if matches(line, head, "id") {
+        let value = rest(line, mut s)
+        if value.is_empty() { return .None }
+        if matches(line, t, "name") { return .Some(.IdName(value)) }
+        if matches(line, t, "author") { return .Some(.IdAuthor(value)) }
+        return .None
+    }
+    if t.start == t.end {
+        if matches(line, head, "uciok") { return .Some(.UciOk) }
+        if matches(line, head, "readyok") { return .Some(.ReadyOk) }
+        return .None
+    }
+    if next_edge(mut s, line) != line.len { return .None }
+    let status: Status = if matches(line, t, "checking") { .Checking }
+        else if matches(line, t, "ok") { .Ok }
+        else if matches(line, t, "error") { .Error }
+        else { return .None }
+    if matches(line, head, "registration") { return .Some(.Registration(status)) }
+    if matches(line, head, "copyprotection") { return .Some(.CopyProtection(status)) }
+    .None
+}
