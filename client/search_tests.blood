@@ -1,0 +1,94 @@
+namespace uci_client
+
+test "search stops and drains before reuse" {
+    let script = play([
+        .Expect { line: "uci" }
+        .Output { bytes: "id name Demo\nuciok\n" }
+        .Expect { line: "setoption name Threads value 2" }
+        .Expect { line: "isready" }
+        .Output { bytes: "readyok\n" }
+        .Expect { line: "position startpos" }
+        .Expect { line: "go infinite" }
+        .Cancel
+        .Expect { line: "stop" }
+        .Output { bytes: "bestmove a2a4\n" }
+        .Expect { line: "position startpos" }
+        .Expect { line: "go depth 2" }
+        .Output { bytes: "info depth 2 pv e2e4\nbestmove e2e4 ponder e7e5\n" }
+    ])
+    provide { Engine.Replay(move script) } {
+        let c = Engine.start(Command.new("demo"))?
+        defer { let _ = Engine.close(move c, 0) }
+        handshake(mut c, 2, MS)?
+        let aborted = try { let _ = search(mut c, "position startpos", "go infinite", MS, MS, .None)?; false } catch { e => e == .Cancelled }
+        assert aborted
+        let result = search(mut c, "position startpos", "go depth 2", MS, MS, .None)?
+        assert result.best == "e2e4" && result.ponder == "e7e5"
+        assert result.progress.by_rank.len() == 1
+    }
+}
+
+test "unanswered stop prevents a new search" {
+    let script = play([
+        .Expect { line: "uci" }
+        .Output { bytes: "uciok\n" }
+        .Expect { line: "isready" }
+        .Output { bytes: "readyok\n" }
+        .Expect { line: "position startpos" }
+        .Expect { line: "go infinite" }
+        .Expect { line: "stop" }
+    ])
+    provide { Engine.Replay(move script) } {
+        let c = Engine.start(Command.new("demo"))?
+        defer { let _ = Engine.close(move c, 0) }
+        handshake(mut c, 0, MS)?
+        let timeout = try { let _ = search(mut c, "position startpos", "go infinite", MS, MS, .None)?; false } catch { e => e == .TimedOut }
+        assert timeout
+        let dead = try { let _ = search(mut c, "position startpos", "go infinite", MS, MS, .None)?; false } catch { e => e == .Closed }
+        assert dead
+    }
+}
+
+test "replay the captured Stockfish search" {
+    provide { std.sys.Fs = std.sys.SystemFs } {
+        let captured = std.sys.Fs.read_text("fixtures/start.uci")?
+        let script = play([
+            .Expect { line: "uci" }
+            .Output { bytes: "uciok\n" }
+            .Expect { line: "isready" }
+            .Output { bytes: "readyok\n" }
+            .Expect { line: "position startpos" }
+            .Expect { line: "go depth 14" }
+            .Output { bytes: move captured }
+        ])
+        provide { Engine.Replay(move script) } {
+            let c = Engine.start(Command.new("replay"))?
+            defer { let _ = Engine.close(move c, 0) }
+            handshake(mut c, 0, MS)?
+            let result = search(mut c, "position startpos", "go depth 14", MS, MS, .None)?
+            assert result.best == "e2e4" && result.ponder == "c7c5"
+            let assert .Some(top) = result.progress.by_rank.get_view(1)
+            assert top.info.depth == 14
+        }
+    }
+}
+
+test "live Stockfish smoke when UCI_STOCKFISH is set" {
+    provide { std.sys.Host, Engine.Live } {
+        let engine = match std.sys.Env.var("UCI_STOCKFISH") {
+            .Some(path) => Command.new(path)
+            .None => sh("while read -r l; do case $$l in uci) echo uciok;; isready) echo readyok;; go*) echo info depth 4 pv e2e4; echo bestmove e2e4;; quit) exit 0;; esac; done")
+        }
+        let c = Engine.start(engine)?
+        let pid = c.pid()
+        let result = try {
+            handshake(mut c, 1, 10 * SEC)?
+            search(mut c, "position startpos", "go depth 4", 10 * SEC, SEC, .None)?
+        }
+        let ending = Engine.close(move c, SEC)
+        assert is_gone(pid.to_u64())
+        assert ending is .Exited { .. }
+        let assert .Ok(r) = result
+        assert !r.best.is_empty() && r.progress.by_rank.len() == 1
+    }
+}

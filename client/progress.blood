@@ -8,11 +8,15 @@ pub struct Progress { pub by_rank: Map<u16, Variation> = Map.new() }
 
 pub fn Progress.observe(mut p: Progress, batch: uci.Batch, index: u64) {
     let .Some(.Info(info)) = batch.message(index) else { return }
+    record(mut p, info, batch.line(index))
+}
+
+priv fn record(mut p: Progress, info: uci.Info, bytes: [u8]) {
     let line = std.bytes.Bytes.new()
     if p.by_rank.remove(info.multipv) is .Some(old) {
         line = old.line
         line.clear()
     }
-    line.push_bytes(batch.line(index))
+    line.push_bytes(bytes)
     p.by_rank.insert(info.multipv, Variation { info: info, line: line })
 }

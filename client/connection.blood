@@ -16,6 +16,7 @@ pub linear struct Connection {
     priv ended: bool = false
     /// Commands can no longer arrive whole.
     priv broken: bool = false
+    priv phase: uci.session.Phase = .Starting
 }
 
 /// A point on the clock of the connection that made it.

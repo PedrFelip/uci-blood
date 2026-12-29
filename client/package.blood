@@ -3,5 +3,5 @@ Package {
     version: "0.6.0"
     deps: [Dep { name: "uci" }]
     caps: [.Process]
-    test_caps: [.Process, .Fs, .Scheduler]
+    test_caps: [.Process, .Fs, .Env, .Scheduler]
 }
