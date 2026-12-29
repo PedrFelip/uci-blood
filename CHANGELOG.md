@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 (unreleased)
+
+- Added Stream and Batch for fragmented input and ordered message access.
+- Added a pure session reducer and a model check for safety and progress
+  under fair completion. The core package still has no dependencies.
+
 ## 0.4.0 (unreleased)
 
 - `parse_command` and `write_command` read and write every GUI command: `uci`,
