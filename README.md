@@ -10,7 +10,8 @@ its API can change before 1.0.
 
 ## Install
 
-The command below installs the last tagged release. To try 0.3, run
+The command below installs the last tagged release. The examples use the
+unreleased 0.3 API. To verify them, run
 `blood test` in this checkout.
 
 ```sh
@@ -57,9 +58,11 @@ assert (std.text.from_utf8_slice(name.of(line)) ?? "") == "Stockfish  19"
   Read `name` and `default_value` as ranges. Missing defaults are empty.
   String defaults take the rest of the line, including literal `<empty>`.
   Spin limits `min` and `max` are optional signed 32-bit values.
+  Malformed limits are ignored. The parser does not enforce min <= max.
   Combo defaults end at the first `var`. Copy `o.choices` into a local
   `c` and call `c.next(line)` with the original line until it returns
-  `.None`. Each nonempty choice is a range and may contain spaces.
+  `.None`. A length mismatch returns None without advancing. The cursor cannot
+  detect substitutions of equal length. Each nonempty choice is a range and may contain spaces.
 
 `parse_info` returns a 64-byte record.
 

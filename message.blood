@@ -27,7 +27,7 @@ pub struct EngineOption {
 }
 
 @derive(Copy)
-pub struct Choices { priv scan: Scan = .{}, priv active: bool = false }
+pub struct Choices { priv scan: Scan = .{}, priv length: u32 = 0, priv active: bool = false }
 
 // Consume the delimiter but exclude it and surrounding whitespace from the range.
 priv fn until_word(line: [u8], mut s: Scan, key: str) -> Range {
@@ -42,6 +42,7 @@ priv fn until_word(line: [u8], mut s: Scan, key: str) -> Range {
 
 /// Pass the original option line on every call.
 pub fn Choices.next(mut c: Choices, line: [u8]) -> Option<Range> {
+    if line.len != c.length.to_u64() { return .None }
     while c.active {
         let r = until_word(line, mut c.scan, "var")
         if !r.is_empty() { return .Some(r) }
@@ -70,7 +71,7 @@ priv fn read_option(line: [u8], mut s: Scan) -> Option<Message> {
             if kind == .String { o.default_value = rest(line, mut s); break }
             if kind == .Combo {
                 o.default_value = until_word(line, mut s, "var")
-                o.choices = Choices { scan: s, active: true }
+                o.choices = Choices { scan: s, length: line.len.to_u32(), active: true }
                 break
             }
             let before = s
@@ -78,7 +79,7 @@ priv fn read_option(line: [u8], mut s: Scan) -> Option<Message> {
             if matches(line, value, "min") || matches(line, value, "max") { s = before }
             else { o.default_value = token_range(value) }
         } else if kind == .Combo && matches(line, key, "var") {
-            o.choices = Choices { scan: s, active: true }
+            o.choices = Choices { scan: s, length: line.len.to_u32(), active: true }
             break
         } else if kind == .Spin && (matches(line, key, "min") || matches(line, key, "max")) {
             let before = s

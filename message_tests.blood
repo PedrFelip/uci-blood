@@ -48,7 +48,7 @@ test "engine options" {
 
 test "engine arbitrary bytes" (seed: u64) {
     let t = std.tape.fresh(seed)
-    for prefix in ["", "info ", "bestmove ", "id name ", "registration ", "copyprotection ", "option ", "option name X type spin min ", "option name X type combo var "] {
+    for prefix in ["", "info ", "bestmove ", "id name ", "registration ", "copyprotection ", "option ", "option name X type spin min ", "option name X type button ", "option name X type check default ", "option name X type string default ", "option name X type combo default ", "option name X type combo var "] {
         let b = std.bytes.of_str(prefix)
         for _ in 0..t.pick(256) { b.push(t.draw<u8>()) }
         let result = checked_message(b)
@@ -59,4 +59,33 @@ test "engine arbitrary bytes" (seed: u64) {
             while choice(mut c, b) is .Some(r) { assert r.of(b).len > 0 }
         }
     }
+}
+
+test "combo cursor rejects length changes and skips empty alternatives" {
+    let line = "option name X type combo default A var var A var"
+    let assert .Some(.Option(o)) = checked_message(line)
+    let c = o.choices
+    assert choice(mut c, "short").is_none()
+    let assert .Some(r) = choice(mut c, line)
+    assert excerpt(line, r) == "A"
+    assert choice(mut c, line).is_none()
+}
+
+test "option values and malformed headers" {
+    for bad in ["option name X", "option name X type", "registration ok extra"] {
+        assert checked_message(bad).is_none()
+    }
+    let spin = "option name X type spin default 3 min -2147483649 max 2147483648"
+    let assert .Some(.Option(o)) = checked_message(spin)
+    assert o.min.is_none() && o.max.is_none() && excerpt(spin, o.default_value) == "3"
+    for kind in ["check default true", "string default <empty>"] {
+        let line = "option name X type $kind"
+        let assert .Some(.Option(v)) = checked_message(line)
+        assert excerpt(line, v.default_value) == (if v.kind == .Check { "true" } else { "<empty>" })
+    }
+    let assert .Some(.Option(button)) = checked_message("option name Clear type button")
+    assert button.kind == .Button && button.default_value.is_empty()
+    assert checked_message("registration checking") is .Some(.Registration(.Checking))
+    assert checked_message("copyprotection ok") is .Some(.CopyProtection(.Ok))
+    assert checked_message("copyprotection error") is .Some(.CopyProtection(.Error))
 }
