@@ -61,3 +61,19 @@ test "random chunks preserve every nonempty line" (seed: u64) {
         for j in 0..a.len { assert a[j] == b[j] }
     }
 }
+
+test "batch indexes typed rows without losing unknown lines" {
+    let s = Stream {}
+    let b = Batch {}
+    s.feed("uciok\ninfo depth 4 pv e2e4\n?\ninfo depth 6\nbestmove e2e4\n", mut b)
+    assert b.infos.len() == 2 && b.others.len() == 2
+    assert b.message(0) is .Some(.UciOk)
+    let assert .Some(.Info(i)) = b.message(1)
+    assert excerpt("info depth 4 pv e2e4", i.pv) == "e2e4"
+    assert b.message(2).is_none()
+    assert b.infos[1].depth == 6
+    let assert .Some(.BestMove(m)) = b.message(4)
+    assert (std.text.from_utf8_slice(m.best.of(b.line(4))) ?? "") == "e2e4"
+    b.clear()
+    assert b.infos.is_empty() && b.others.is_empty()
+}

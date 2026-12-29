@@ -3,10 +3,15 @@ namespace uci
 pub struct Stream { pending: std.bytes.Bytes = std.bytes.Bytes.new() }
 
 @derive(Copy)
-pub struct Entry { start: u64, end: u64 }
+pub enum Row { Info(u64), Other(u64), Unknown }
+
+@derive(Copy)
+pub struct Entry { start: u64, end: u64, pub row: Row }
 
 pub struct Batch {
     text: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub infos: Vec<Info> = []
+    pub others: Vec<Message> = []
     pub tape: Vec<Entry> = []
 }
 
@@ -15,7 +20,17 @@ pub fn Batch.line(b: Batch, index: u64) -> [u8] {
     b.text.view_of()[e.start..e.end]
 }
 
+pub fn Batch.message(b: Batch, index: u64) -> Option<Message> {
+    match b.tape[index].row {
+        .Info(i) => .Some(.Info(b.infos[i]))
+        .Other(i) => .Some(b.others[i])
+        .Unknown => .None
+    }
+}
+
 pub fn Batch.clear(mut b: Batch) {
+    b.infos.clear()
+    b.others.clear()
     b.text.clear()
     b.tape.clear()
 }
@@ -24,7 +39,18 @@ priv fn append_line(mut b: Batch, line: [u8]) {
     if line.len == 0 { return }
     let start = b.text.len()
     b.text.push_bytes(line)
-    b.tape.push(Entry { start: start, end: b.text.len() })
+    let row: Row = match parse(line) {
+        .Some(.Info(info)) => {
+            b.infos.push(info)
+            .Info(b.infos.len() - 1)
+        }
+        .Some(message) => {
+            b.others.push(message)
+            .Other(b.others.len() - 1)
+        }
+        .None => .Unknown
+    }
+    b.tape.push(Entry { row: row, start: start, end: b.text.len() })
 }
 
 pub fn Stream.finish(mut s: Stream, mut b: Batch) {
