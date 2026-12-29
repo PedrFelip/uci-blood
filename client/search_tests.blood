@@ -73,23 +73,26 @@ test "replay the captured Stockfish search" {
     }
 }
 
-test "live Stockfish smoke when UCI_STOCKFISH is set" {
+priv fn smoke(engine: Command) needs { Engine, std.sys.Process } fails { EngineError } {
+    let c = Engine.start(engine)?
+    let pid = c.pid()
+    let result = try {
+        handshake(mut c, 1, 10 * SEC)?
+        search(mut c, "position startpos", "go depth 4", 10 * SEC, SEC, .None)?
+    }
+    let ending = Engine.close(move c, SEC)
+    assert is_gone(pid.to_u64())
+    assert ending is .Exited { .. }
+    let assert .Ok(r) = result
+    assert !r.best.is_empty() && r.progress.by_rank.len() == 1
+}
+
+test "live shell engine and optional external integration" {
     provide { std.sys.Host, Engine.Live } {
-        let engine = match std.sys.Env.var("UCI_STOCKFISH") {
-            .Some(path) => Command.new(path)
-            .None => sh("while read -r l; do case $$l in uci) echo uciok;; isready) echo readyok;; go*) echo info depth 4 pv e2e4; echo bestmove e2e4;; quit) exit 0;; esac; done")
+        smoke(sh("while read -r l; do case $$l in uci) echo uciok;; isready) echo readyok;; go*) echo info depth 4 pv e2e4; echo bestmove e2e4;; quit) exit 0;; esac; done"))?
+        if std.sys.Env.var("UCI_STOCKFISH") is .Some(path) {
+            smoke(Command.new(path))?
         }
-        let c = Engine.start(engine)?
-        let pid = c.pid()
-        let result = try {
-            handshake(mut c, 1, 10 * SEC)?
-            search(mut c, "position startpos", "go depth 4", 10 * SEC, SEC, .None)?
-        }
-        let ending = Engine.close(move c, SEC)
-        assert is_gone(pid.to_u64())
-        assert ending is .Exited { .. }
-        let assert .Ok(r) = result
-        assert !r.best.is_empty() && r.progress.by_rank.len() == 1
     }
 }
 
@@ -111,5 +114,29 @@ test "buffered replies at the deadline beat timeout" {
         handshake(mut c, 0, MS)?
         let r = search(mut c, "position startpos", "go depth 1", MS, 0, .None)?
         assert r.best == "d2d4"
+    }
+}
+
+test "duplicate terminal replies retire the connection before reuse" {
+    let script = play([
+        .Expect { line: "uci" }
+        .Output { bytes: "uciok\n" }
+        .Expect { line: "isready" }
+        .Output { bytes: "readyok\n" }
+        .Expect { line: "position startpos" }
+        .Expect { line: "go depth 1" }
+        .Output { bytes: "bestmove e2e4\nbestmove d2d4\n" }
+        .Expect { line: "position startpos" }
+        .Expect { line: "go depth 1" }
+        .Output { bytes: "bestmove g1f3\n" }
+    ])
+    provide { Engine.Replay(move script) } {
+        let c = Engine.start(Command.new("duplicate"))?
+        defer { let _ = Engine.close(move c, 0) }
+        handshake(mut c, 0, MS)?
+        let r = search(mut c, "position startpos", "go depth 1", MS, MS, .None)?
+        assert r.best == "e2e4"
+        let rejected = try { let _ = search(mut c, "position startpos", "go depth 1", MS, MS, .None)?; false } catch { e => e == .Closed }
+        assert rejected
     }
 }

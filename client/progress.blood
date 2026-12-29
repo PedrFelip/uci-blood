@@ -12,6 +12,10 @@ pub fn Progress.observe(mut p: Progress, batch: uci.Batch, index: u64) {
 }
 
 priv fn record(mut p: Progress, info: uci.Info, bytes: [u8]) {
+    // Keep coherent snapshots. Never merge ranges from different lines.
+    if info.kind == .None && info.pv.is_empty() {
+        if !info.has(.Depth) || p.by_rank.contains(info.multipv) { return }
+    }
     let line = std.bytes.Bytes.new()
     if p.by_rank.remove(info.multipv) is .Some(old) {
         line = old.line

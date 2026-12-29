@@ -37,6 +37,7 @@ priv fn tape_next(mut t: Tape, until: Deadline) -> Event {
         match t.steps[t.at] {
             .Expect { .. } => if t.at >= t.met { break }
             .Output { bytes } => {
+                if bytes.is_empty() { t.at += 1; continue }
                 let sent = bytes.clone()
                 t.at += 1
                 return .Output { bytes: sent }
@@ -80,6 +81,7 @@ priv fn tape_send(mut t: Tape, line: [u8]) fails { EngineError } {
     if t.at < t.steps.len() && t.steps[t.at] is .Exit { fail .Closed }
     let got = std.text.from_utf8_slice(line) ?? "(not UTF-8)"
     for i in t.met..t.steps.len() {
+        if t.steps[i] is .Exit { fail .Closed }
         if t.steps[i] is .Expect { line: expected } {
             if expected != got { fail .Unexpected { expected: expected.clone(), got } }
             t.met = i + 1

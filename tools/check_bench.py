@@ -18,6 +18,7 @@ def main():
         sys.exit("Benchmark run failed or baseline is empty")
     missing = set(baseline)
     errors = []
+    skipped = []
     for row in report["benchmarks"]:
         name = row["name"]
         missing.discard(name)
@@ -27,12 +28,16 @@ def main():
                 errors.append(f"{name} {metric} = {value}, expected zero")
         count = (row.get("hw") or {}).get("instr_per_iter")
         if count is None:
+            skipped.append(name)
             print(f"{name} instruction check skipped (no hardware counters)")
         elif name in baseline:
             limit = baseline[name] * 1.03
             print(f"{name} {count:.2f} instructions/iter, limit {limit:.2f}")
             if not math.isfinite(count) or count > limit:
                 errors.append(f"{name} exceeds instruction baseline by more than 3%")
+    if skipped and (summary := os.getenv("GITHUB_STEP_SUMMARY")):
+        with open(summary, "a", encoding="utf-8") as stream:
+            print("Instruction counts unavailable for " + ", ".join(skipped), file=stream)
     errors.extend(f"Missing benchmark {name}" for name in sorted(missing))
     if errors:
         sys.exit("\n".join(errors))

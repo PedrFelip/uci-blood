@@ -36,6 +36,7 @@ priv fn worker(p: Pool, cmd: Command, jobs: [Job], queue: std.sync.Channel<u64>)
             loop {
                 let r = search(mut c, jobs[i].position, jobs[i].go, p.timeout_ns, p.grace_ns, .None)?
                 done.push(Answer { index: i, result: .Ok(move r) })
+                if c.phase == .Dead { break }
                 let .Ok(next_index) = queue.try_recv() else { break }
                 i = next_index
             }
