@@ -1,0 +1,292 @@
+namespace uci
+
+/// Limits of a search. Leave a field out to leave it out of the command.
+@derive(Eq)
+pub struct Go {
+    pub searchmoves: [u8] = ""        // empty when absent
+    pub ponder: bool = false
+    pub infinite: bool = false
+    pub wtime: Option<i64> = .None    // ms, negative after a flag fall
+    pub btime: Option<i64> = .None
+    pub winc: Option<u64> = .None
+    pub binc: Option<u64> = .None
+    pub movestogo: Option<u32> = .None
+    pub depth: Option<u32> = .None
+    pub nodes: Option<u64> = .None
+    pub mate: Option<u32> = .None
+    pub movetime: Option<u64> = .None
+}
+
+/// A command from the GUI to the engine. Its text borrows the caller's bytes.
+@derive(Eq)
+pub enum Command {
+    Uci
+    Debug { on: bool }
+    IsReady
+    SetOption { name: [u8], value: Option<[u8]> }   // no value for a button
+    RegisterLater
+    Register { name: [u8], code: [u8] }
+    NewGame
+    Position { fen: [u8], moves: [u8] }             // empty FEN: start position
+    Go { limits: Go }
+    Stop
+    PonderHit
+    Quit
+}
+
+/// The command has text that would not read back the same.
+@derive(Copy)
+pub struct InvalidCommand {}
+
+priv fn int64(b: [u8], t: Token) -> Option<i64> {
+    let negative = t.start < t.end && b[t.start] == '-'
+    let .Some(n) = (if negative { digits(b, t.start + 1, t.end) } else { uint(b, t) }) else { return .None }
+    if negative && n == 9223372036854775808 { return .Some(-9223372036854775808) }
+    if n > 9223372036854775807 { return .None }
+    .Some(if negative { 0 - n.to_i64() } else { n.to_i64() })
+}
+
+priv fn uint32(b: [u8], t: Token) -> Option<u32> {
+    let .Some(n) = uint(b, t) else { return .None }
+    if n > 4294967295 { return .None }
+    .Some(n.to_u32())
+}
+
+/// Text up to the word `key` or the end of the line.
+@derive(Copy)
+priv struct Clause { text: Token, found: bool }
+
+priv fn clause(b: [u8], mut s: Scan, key: str) -> Clause {
+    let t = next_token(mut s, b)
+    let text = Token { start: t.start, end: t.start }
+    while t.start < b.len {
+        if matches(b, t, key) { return Clause { text: text, found: true } }
+        text.end = t.end
+        t = next_token(mut s, b)
+    }
+    Clause { text: text, found: false }
+}
+
+priv fn one_line(b: [u8]) -> bool {
+    std.bytes.find_byte(b, 0, b.len, '\n') == b.len && std.bytes.find_byte(b, 0, b.len, '\r') == b.len
+}
+
+priv fn trimmed(b: [u8]) -> [u8] {
+    let start: u64 = 0
+    let end = b.len
+    while start < end && b[start] <= 32 { start += 1 }
+    while end > start && b[end-1] <= 32 { end -= 1 }
+    b[start..end]
+}
+
+/// Text that reads back the same. A word equal to `key` would end it early.
+priv fn plain(b: [u8], key: str) -> bool {
+    if trimmed(b).len != b.len || !one_line(b) { return false }
+    if key.is_empty() { return true }
+    let s = open_scan(b)
+    !clause(b, mut s, key).found
+}
+
+priv fn only_moves(b: [u8]) -> bool {
+    let s = open_scan(b)
+    while true {
+        let t = next_token(mut s, b)
+        if t.start == b.len { break }
+        if !coordinate(b, t) { return false }
+    }
+    true
+}
+
+priv fn read_position(b: [u8], mut s: Scan) -> Option<Command> {
+    let fen: [u8] = ""
+    let known = false
+    while true {
+        let t = next_token(mut s, b)
+        if t.start == b.len { break }
+        if matches(b, t, "startpos") { known = true; continue }
+        let more = matches(b, t, "moves")
+        if !known && matches(b, t, "fen") {
+            let c = clause(b, mut s, "moves")
+            if c.text.start == c.text.end { return .None }
+            fen = b[c.text.start..c.text.end]
+            known = true
+            more = c.found
+        }
+        if !more { continue }
+        let list = rest(b, mut s).of(b)
+        if !known || !only_moves(list) { return .None }
+        return .Some(.Position { fen: fen, moves: list })
+    }
+    if !known { return .None }
+    .Some(.Position { fen: fen, moves: "" })
+}
+
+priv fn read_go(b: [u8], mut s: Scan) -> Option<Command> {
+    let g = Go {}
+    while true {
+        let k = next_token(mut s, b)
+        if k.start == b.len { break }
+        if matches(b, k, "ponder") { g.ponder = true; continue }
+        if matches(b, k, "infinite") { g.infinite = true; continue }
+        if matches(b, k, "searchmoves") {
+            let list = moves(b, mut s)
+            if list.is_empty() { return .None }
+            g.searchmoves = list.of(b)
+            continue
+        }
+        let saved = s
+        let v = next_token(mut s, b)
+        // A lost limit could mean an endless search, so a bad value is not skipped.
+        let ok = true
+        if matches(b, k, "wtime") { g.wtime = int64(b, v); ok = g.wtime.is_some() }
+        else if matches(b, k, "btime") { g.btime = int64(b, v); ok = g.btime.is_some() }
+        else if matches(b, k, "winc") { g.winc = uint(b, v); ok = g.winc.is_some() }
+        else if matches(b, k, "binc") { g.binc = uint(b, v); ok = g.binc.is_some() }
+        else if matches(b, k, "movestogo") { g.movestogo = uint32(b, v); ok = g.movestogo.is_some() }
+        else if matches(b, k, "depth") { g.depth = uint32(b, v); ok = g.depth.is_some() }
+        else if matches(b, k, "nodes") { g.nodes = uint(b, v); ok = g.nodes.is_some() }
+        else if matches(b, k, "mate") { g.mate = uint32(b, v); ok = g.mate.is_some() }
+        else if matches(b, k, "movetime") { g.movetime = uint(b, v); ok = g.movetime.is_some() }
+        else { s = saved }
+        if !ok { return .None }
+    }
+    .Some(.Go(g))
+}
+
+/// Read one command. The result borrows its text from `line`.
+pub fn parse_command(line: [u8]) -> Option<Command> {
+    if line.len > 4294967295 { return .None }
+    let b = trimmed(line)
+    if !one_line(b) { return .None }
+    let s = open_scan(b)
+    let first = next_token(mut s, b)
+    if matches(b, first, "position") { return read_position(b, mut s) }
+    if matches(b, first, "go") { return read_go(b, mut s) }
+    if matches(b, first, "stop") { return .Some(.Stop) }
+    if matches(b, first, "ponderhit") { return .Some(.PonderHit) }
+    if matches(b, first, "isready") { return .Some(.IsReady) }
+    if matches(b, first, "ucinewgame") { return .Some(.NewGame) }
+    if matches(b, first, "uci") { return .Some(.Uci) }
+    if matches(b, first, "quit") { return .Some(.Quit) }
+    let second = next_token(mut s, b)
+    if matches(b, first, "debug") {
+        if matches(b, second, "on") { return .Some(.Debug(true)) }
+        if matches(b, second, "off") { return .Some(.Debug(false)) }
+        return .None
+    }
+    let option = matches(b, first, "setoption")
+    if !option && !matches(b, first, "register") { return .None }
+    if !option && matches(b, second, "later") { return .Some(.RegisterLater) }
+    if !matches(b, second, "name") { return .None }
+    let c = clause(b, mut s, if option { "value" } else { "code" })
+    if c.text.start == c.text.end { return .None }
+    let name = b[c.text.start..c.text.end]
+    let tail = rest(b, mut s).of(b)
+    if option { return .Some(.SetOption { name: name, value: if c.found { .Some(tail) } else { .None } }) }
+    if tail.is_empty() { return .None }
+    .Some(.Register { name: name, code: tail })
+}
+
+/// Bytes of caller text in `c`, or `.None` when some would not read back the same.
+priv fn text_size(c: Command) -> Option<u64> {
+    match c {
+        .SetOption { name, value } => {
+            if name.is_empty() || !plain(name, "value") { return .None }
+            let .Some(v) = value else { return .Some(name.len) }
+            if !plain(v, "") { return .None }
+            .Some(name.len + v.len)
+        }
+        .Register { name, code } => {
+            if name.is_empty() || code.is_empty() || !plain(name, "code") || !plain(code, "") { return .None }
+            .Some(name.len + code.len)
+        }
+        .Position { fen, moves: list } => {
+            if !plain(fen, "moves") || !plain(list, "") || !only_moves(list) { return .None }
+            .Some(fen.len + list.len)
+        }
+        .Go { limits } => {
+            if !plain(limits.searchmoves, "") || !only_moves(limits.searchmoves) { return .None }
+            .Some(limits.searchmoves.len)
+        }
+        .Uci | .Debug { .. } | .IsReady | .RegisterLater | .NewGame | .Stop | .PonderHit | .Quit => .Some(0)
+    }
+}
+
+priv fn push_limit(mut out: std.bytes.Bytes, key: str, n: Option<u64>) {
+    if n is .Some(v) {
+        out.push_str(key)
+        out.push_u64(v)
+    }
+}
+
+priv fn push_clock(mut out: std.bytes.Bytes, key: str, n: Option<i64>) {
+    if n is .Some(v) {
+        out.push_str(key)
+        out.push_i64(v)
+    }
+}
+
+priv fn push_small(mut out: std.bytes.Bytes, key: str, n: Option<u32>) {
+    if n is .Some(v) {
+        out.push_str(key)
+        out.push_u64(v.to_u64())
+    }
+}
+
+priv fn push_text(mut out: std.bytes.Bytes, key: str, text: [u8]) {
+    if text.is_empty() { return }
+    out.push_str(key)
+    out.push_bytes(text)
+}
+
+priv fn write_go(mut out: std.bytes.Bytes, g: Go) {
+    out.push_str("go")
+    if g.ponder { out.push_str(" ponder") }
+    if g.infinite { out.push_str(" infinite") }
+    push_clock(mut out, " wtime ", g.wtime)
+    push_clock(mut out, " btime ", g.btime)
+    push_limit(mut out, " winc ", g.winc)
+    push_limit(mut out, " binc ", g.binc)
+    push_small(mut out, " movestogo ", g.movestogo)
+    push_small(mut out, " depth ", g.depth)
+    push_limit(mut out, " nodes ", g.nodes)
+    push_small(mut out, " mate ", g.mate)
+    push_limit(mut out, " movetime ", g.movetime)
+    // Last, because some engines read moves to the end of the line.
+    push_text(mut out, " searchmoves ", g.searchmoves)
+}
+
+/// Append `c` and a line feed. On failure `out` is unchanged.
+pub fn write_command(mut out: std.bytes.Bytes, c: Command) fails { InvalidCommand } {
+    // Keywords and numbers take under 512 bytes, so the line stays readable.
+    let .Some(size) = text_size(c) else { fail InvalidCommand {} }
+    if size > 4294967295 - 512 { fail InvalidCommand {} }
+    match c {
+        .Uci => out.push_str("uci")
+        .Debug { on } => out.push_str(if on { "debug on" } else { "debug off" })
+        .IsReady => out.push_str("isready")
+        .SetOption { name, value } => {
+            push_text(mut out, "setoption name ", name)
+            if value is .Some(v) {
+                out.push_str(" value")
+                push_text(mut out, " ", v)
+            }
+        }
+        .RegisterLater => out.push_str("register later")
+        .Register { name, code } => {
+            push_text(mut out, "register name ", name)
+            push_text(mut out, " code ", code)
+        }
+        .NewGame => out.push_str("ucinewgame")
+        .Position { fen, moves: list } => {
+            out.push_str(if fen.is_empty() { "position startpos" } else { "position fen " })
+            out.push_bytes(fen)
+            push_text(mut out, " moves ", list)
+        }
+        .Go { limits } => write_go(mut out, limits)
+        .Stop => out.push_str("stop")
+        .PonderHit => out.push_str("ponderhit")
+        .Quit => out.push_str("quit")
+    }
+    out.push_byte('\n')
+}

@@ -4,14 +4,15 @@ A parser for the [Universal Chess Interface](https://backscattering.de/chess/uci
 written in [Blood](https://github.com/anomalyco/blood). It reads engine output
 without allocating heap memory.
 
-Version 0.3 reads all engine messages. The [roadmap](docs/roadmap.md) covers
+Version 0.4 reads engine messages and reads and writes GUI commands.
+The [roadmap](docs/roadmap.md) covers
 the rest of the protocol. Blood is pre-alpha, so this package pins 0.0.26, and
 its API can change before 1.0.
 
 ## Install
 
 The command below installs the last tagged release. The examples use the
-unreleased 0.3 API. To verify them, run
+unreleased 0.4 API. To verify them, run
 `blood test` in this checkout.
 
 ```sh
@@ -33,6 +34,17 @@ assert (std.text.from_utf8_slice(moves) ?? "") == "e2e4 e7e5"
 
 Ranges borrow no storage. Keep the original line and call `range.of(line)` to
 read bytes between its start and exclusive end.
+
+Write commands to a buffer you reuse, then send it to the engine:
+
+```blood
+let out = std.bytes.Bytes.with_capacity(256)
+uci.write_command(mut out, .Position { fen: "", moves: "e2e4 e7e5" })?
+uci.write_command(mut out, .Go(.{ wtime: .Some(60000), btime: .Some(58000) }))?
+assert out.to_str()? == "position startpos moves e2e4 e7e5\ngo wtime 60000 btime 58000\n"
+let assert .Some(.SetOption { name, value }) = uci.parse_command("setoption name Hash value 128")
+assert (std.text.from_utf8_slice(name) ?? "") == "Hash" && value.is_some()
+```
 
 ## Behavior
 
@@ -87,7 +99,23 @@ non-coordinate token. A PV ends this scan too.
 - Accepts coordinate moves, `0000` and `(none)`.
 - Keeps a valid best move when the ponder move is malformed.
 
-No parser checks whether moves are legal.
+`parse_command`
+
+- Borrows names, values, FENs and move lists from the line, with inner spacing kept.
+  An empty FEN is the start position. An empty move list is absent.
+- Rejects a `position` with a malformed move and a `go` with a malformed limit,
+  because dropping either would change the search. `go` skips unknown words.
+- Tells an empty option value (`.Some("")`) from no value (`.None`, a button).
+- Rejects a line feed or carriage return inside the command.
+
+`write_command`
+
+- Appends one line ending in a line feed. It allocates only if the buffer has to grow.
+- Fails with `InvalidCommand`, leaving the buffer unchanged, when the text would not
+  read back the same: an empty name, separators at either end, a line break, a
+  malformed move, or `value`, `code` or `moves` as a word that would end the text early.
+
+Nothing here checks whether moves are legal or a FEN is valid.
 
 ## Develop
 

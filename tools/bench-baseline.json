@@ -1,5 +1,7 @@
 {
   "uci_tools.bench.bench_bestmove": 307.0,
+  "uci_tools.bench.bench_command_read": 1075.26,
+  "uci_tools.bench.bench_command_write": 1206.76,
   "uci_tools.bench.bench_info": 2356.51,
   "uci_tools.bench.bench_info_extra": 953.0
 }

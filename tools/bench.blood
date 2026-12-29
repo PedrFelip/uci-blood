@@ -48,3 +48,52 @@ pub fn bench_info_extra(mut b: std.perf.Bencher) -> u64 {
     }
     acc
 }
+
+const COMMANDS: [str; 4] = [
+    "position startpos moves e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6",
+    "go wtime 60000 btime 58000 winc 1000 binc 1000 movestogo 40",
+    "position fen r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1 moves e1g1",
+    "setoption name Skill Level value 20",
+]
+
+pub fn bench_command_read(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    let i: u64 = 0
+    while b.step() {
+        if uci.parse_command(COMMANDS[i % 4]) is .Some(c) { acc = acc.wrapping_add(command_sum(c)) }
+        i += 1
+    }
+    acc
+}
+
+pub fn bench_command_write(mut b: std.perf.Bencher) -> u64 {
+    let commands: [uci.Command; 4] = [
+        .Position { fen: "", moves: "e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6" },
+        .Go(.{ wtime: .Some(60000), btime: .Some(58000), winc: .Some(1000), binc: .Some(1000), movestogo: .Some(40) }),
+        .Position { fen: "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", moves: "e1g1" },
+        .SetOption { name: "Skill Level", value: .Some("20") },
+    ]
+    let out = std.bytes.Bytes.with_capacity(512)
+    let acc: u64 = 0
+    let i: u64 = 0
+    while b.step() {
+        out.clear()
+        if (try uci.write_command(mut out, commands[i % 4])).is_ok() {
+            acc = acc.wrapping_add(out.len() + out.view_of()[out.len() / 2].to_u64())
+        }
+        i += 1
+    }
+    acc
+}
+
+priv fn command_sum(c: uci.Command) -> u64 {
+    match c {
+        .Position { fen, moves } => fen.len * 3 + moves.len
+        .SetOption { name, value } => name.len * 3 + (value ?? "").len
+        .Go { limits: g } => {
+            (g.wtime ?? 0).to_u64() + (g.btime ?? 0).to_u64() * 3 + (g.winc ?? 0) * 5 + (g.binc ?? 0) * 7 +
+                (g.movestogo ?? 0).to_u64() * 11
+        }
+        _ => 1
+    }
+}

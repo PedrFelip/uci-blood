@@ -106,6 +106,11 @@ a zero. A value too large for its field counts as malformed.
 **Hot and cold data split.** Rare or variable-length data (`string`, `refutation`,
 `currline`, option choices) stays out of `Info` and is stored as ranges.
 
+**Commands hold slices.** A `Command` is used at once, and a writer takes its name,
+value, FEN and moves from different buffers, which offsets into one line can't
+express. Slices also make `==` compare contents. The compiler rejects code that keeps
+a command longer than its text. See the [0.4 plan](plans/0.4-command.md).
+
 **A batch is a set of tables, not a list of mixed objects.**
 
 ```text
