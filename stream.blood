@@ -1,0 +1,49 @@
+namespace uci
+
+pub struct Stream { pending: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+@derive(Copy)
+pub struct Entry { start: u64, end: u64 }
+
+pub struct Batch {
+    text: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub tape: Vec<Entry> = []
+}
+
+pub fn Batch.line(b: Batch, index: u64) -> [u8] {
+    let e = b.tape[index]
+    b.text.view_of()[e.start..e.end]
+}
+
+pub fn Batch.clear(mut b: Batch) {
+    b.text.clear()
+    b.tape.clear()
+}
+
+priv fn append_line(mut b: Batch, line: [u8]) {
+    if line.len == 0 { return }
+    let start = b.text.len()
+    b.text.push_bytes(line)
+    b.tape.push(Entry { start: start, end: b.text.len() })
+}
+
+pub fn Stream.finish(mut s: Stream, mut b: Batch) {
+    append_line(mut b, s.pending.view_of())
+    s.pending.clear()
+}
+
+pub fn Stream.feed(mut s: Stream, chunk: [u8], mut b: Batch) {
+    let start: u64 = 0
+    for i in 0..chunk.len {
+        if chunk[i] == 10 || chunk[i] == 13 {
+            if s.pending.len() == 0 {
+                append_line(mut b, chunk[start..i])
+            } else {
+                s.pending.push_bytes(chunk[start..i])
+                s.finish(mut b)
+            }
+            start = i + 1
+        }
+    }
+    s.pending.push_bytes(chunk[start..chunk.len])
+}

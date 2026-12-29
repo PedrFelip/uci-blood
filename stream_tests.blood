@@ -1,0 +1,63 @@
+namespace uci
+
+test "stream framing is independent of the read boundary" {
+    let input: [u8] = "\r\ninfo depth 8\r\nreadyok\nbestmove e2e4"
+    for split in 0..=input.len {
+        let stream = Stream {}
+        let batch = Batch {}
+        stream.feed(input[0..split], mut batch)
+        stream.feed(input[split..input.len], mut batch)
+        assert batch.tape.len() == 2
+        stream.finish(mut batch)
+        stream.finish(mut batch)
+        assert batch.tape.len() == 3
+        assert batch.line(0).len == 12
+        assert batch.line(1).len == 7
+        assert batch.line(2).len == 13
+        batch.clear()
+        assert batch.tape.is_empty()
+    }
+}
+
+test "clearing a batch preserves the unfinished line" {
+    let stream = Stream {}
+    let batch = Batch {}
+    stream.feed("readyok\rinfo str", mut batch)
+    batch.clear()
+    let tail: [u8] = [105, 110, 103, 32, 255, 0, 10]
+    for i in 0..tail.len {
+        stream.feed(tail[i..i + 1], mut batch)
+    }
+    assert batch.tape.len() == 1
+    let line = batch.line(0)
+    assert line.len == 14 && line[12] == 255 && line[13] == 0
+}
+
+test "random chunks preserve every nonempty line" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let src = std.bytes.Bytes.new()
+    for _ in 0..t.pick(512) {
+        src.push_byte(if t.pick(8) == 0 { 10 } else { t.draw<u8>() })
+    }
+    let bytes = src.view_of()
+    let whole = Stream {}
+    let expected = Batch {}
+    whole.feed(bytes, mut expected)
+    whole.finish(mut expected)
+    let stream = Stream {}
+    let actual = Batch {}
+    let start: u64 = 0
+    while start < bytes.len {
+        let end = std.num.min(bytes.len, start + 1 + t.pick(40))
+        stream.feed(bytes[start..end], mut actual)
+        start = end
+    }
+    stream.finish(mut actual)
+    assert actual.tape.len() == expected.tape.len()
+    for i in 0..actual.tape.len() {
+        let a = actual.line(i)
+        let b = expected.line(i)
+        assert a.len == b.len
+        for j in 0..a.len { assert a[j] == b[j] }
+    }
+}
