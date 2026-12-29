@@ -1,0 +1,50 @@
+namespace uci_client
+
+test "a replay keeps its clock, commands and exit under Live" {
+    let script = Script { steps: [
+        .Expect { line: "uci" }, .Wait { ns: 7 }, .Output { bytes: "uciok\n" },
+        .Expect { line: "quit" }, .Exit { exit: .Code { code: 4 } }
+    ] }
+    provide { Engine.Replay(move script) } {
+        let c = Engine.start(Command.new(""))?
+        provide { Engine.Live, std.sys.SystemProcess } {
+            let before = Engine.now(c)
+            let sent = tell(mut c, "uci")
+            let reply = next(mut c, 7)
+            let after = Engine.now(c)
+            let ending = Engine.close(move c, 1)
+            assert before == 0 && after == 7
+            assert sent == "ok" && reply == "uciok"
+            assert ending == .Exited { exit: .Code { code: 4 } }
+        }
+    }
+}
+
+test "a process keeps its pipes under Replay and closes under Live" {
+    provide { Engine.Live, std.sys.SystemProcess } {
+        let c = Engine.start(sh(POLITE))?
+        let pid = c.pid().to_u64()
+        let script = Script { steps: [] }
+        let reply = provide { Engine.Replay(move script) } {
+            let sent = tell(mut c, "uci")
+            if sent == "ok" { next(mut c, SEC) } else { sent }
+        }
+        let ending = Engine.close(move c, SEC)
+        assert is_gone(pid)
+        assert reply == "uciok"
+        assert ending == .Exited { exit: .Code { code: 3 } }
+    }
+}
+
+test "explicit process authority closes a live connection under Replay" {
+    provide { std.sys.SystemProcess } {
+        let c = provide { Engine.Live } { Engine.start(sh(POLITE))? }
+        let pid = c.pid().to_u64()
+        let script = Script { steps: [] }
+        provide { Engine.Replay(move script) } {
+            let ending = c.close_with_process(SEC)
+            assert is_gone(pid)
+            assert ending == .Exited { exit: .Code { code: 3 } }
+        }
+    }
+}
