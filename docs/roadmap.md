@@ -1,12 +1,18 @@
 # Roadmap
 
-| Version | Delivers |
-|---|---|
-| 0.1 | Own repository, CI and docs, with the parser's existing behavior |
-| 0.2 | Complete `info`: `seldepth`, `nps`, `hashfull`, `tbhits`, `wdl`, `currmove`, `currmovenumber`, `cpuload`, `string`, `refutation`, `currline` |
-| 0.3 | Every engine message (`id`, `option`, `uciok`, `readyok`, `copyprotection`, `registration`) and one `parse(line)` that returns its type |
-| 0.4 | GUI commands, read and written: `position`, `go`, `setoption` and the rest |
-| 0.5 | Transcripts from other engines, fuzzing, performance limits in CI |
-| 1.0 | Stable, documented API |
+Each version ships one layer of the [architecture](design.md) and has a gate it
+must pass before release.
 
-A client that starts and controls an engine is out of scope until after 1.0.
+| Version | Layer | Delivers | Gate |
+|---|---|---|---|
+| 0.1 ✅ | | Own repository, CI and docs | Existing behavior unchanged |
+| 0.2 | `scan`, `info` | Byte input, SIMD token scanner, 64-byte `Info` with `seldepth`, `nps`, `hashfull`, `tbhits` and `wdl`, plus the rarer fields as ranges | At most 160 ns per captured Stockfish line on the reference machine, 0 heap allocations, every difference from 0.1 listed |
+| 0.3 | `message` | `parse(line)` and every engine message: `id`, `option`, `uciok`, `readyok`, `copyprotection`, `registration` | 0 allocations, fuzzing finds no traps |
+| 0.4 | `command` | Read and write `position`, `go`, `setoption` and the other GUI commands | Written commands read back to the same value |
+| 0.5 | `stream`, `session` | Batches from arbitrary byte chunks, and the protocol state machine | Same result for any chunk split, session model reported as `Proved` |
+| 0.6 | `uci_client` | Start and control one engine, with timeouts, cancellation and a replay engine for tests | No process left behind on any exit path |
+| 0.7 | `uci_client` | Engine pool and parallel transcript reading | Pool never exceeds its limits, output keeps input order |
+| 1.0 | | Transcripts from other engines, stable documented API | |
+
+From 0.2, CI fails when instructions, allocations or buffer copies rise. It
+doesn't check wall-clock time, which varies too much on shared runners.

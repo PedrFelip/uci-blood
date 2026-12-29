@@ -2,35 +2,170 @@
 
 ## Intent
 
-Be a good UCI parser in Blood that works on its own. It started as an experiment
-in EngineRoom, where the Rust parser stayed because it was faster and calling
-Blood from Rust cost more than either.
+Be a good UCI library in Blood that works on its own: first the fastest, most
+tolerant parser we can write, then a safe way to control engines. It started in
+EngineRoom, whose Rust parser stayed because calling Blood from Rust cost more
+than it saved.
 
 ## Goals
 
-- Cover the whole protocol, in both directions, by 1.0.
-- Read a line without heap allocations. Tests enforce this with `@budget`.
-- Tolerate unknown fields and engine quirks without losing a usable score or move.
+- Cover the whole protocol, in both directions.
+- Read a line without heap allocations.
+- Keep a usable score or move when other fields are unknown or malformed.
+- Use a Blood feature only where it pays for itself in speed, safety or tests.
 
 ## Non-goals
 
 - Move legality, board state and evaluation policy.
-- Running engine processes, until after 1.0.
 - C or Rust bindings. That bridge stays in EngineRoom.
+- Parsing one line on several threads. A line takes about 150 ns, less than
+  handing it to another thread.
 
-## API approaches
+## Layers
 
-1. One function per message. Simple, but callers must identify the line first.
-2. One `parse(line)` that returns a typed message, keeping the specific
-   functions. Slightly more code, much easier to use.
-3. A streaming byte reader. Useful to a client, too early for a parser.
+```text
+uci_client   processes, timeouts, cancellation, pool    needs host access
+───────────────────── package boundary ─────────────────────
+session      which messages are valid now               pure state machine
+stream       byte chunks → batches of messages          reused buffers
+message      parse(line)         command: write bytes   0 allocations
+scan         where each word starts and ends            SIMD
+```
 
-**Chosen: 2**, arriving in 0.3.
+`uci` keeps `caps: []`: no layer in it can touch files, processes, threads or the
+clock. `uci_client` lives in the same repository as a second package. Each layer
+uses only the ones below it.
 
-## Structure
+API approaches considered:
 
-- The root package `uci` is the library. It declares `caps: []`, so it has no
-  access to the host.
-- `tools/` is a separate package with the replay program, benchmarks and capture
-  script, so people who install `uci` don't get programs that need file access.
+1. `scan` and `message` only. Smallest, but every caller has to rebuild
+   buffering and protocol state.
+2. The full core, with the client as a separate package. **Chosen.**
+3. One package. Parser-only users would also get code that starts processes.
+
+## Data-oriented design
+
+Start from the data. The engine sends bytes in chunks, most lines are `info`,
+and callers mostly want the latest score per MultiPV rank and the best move.
+
+### Decisions and evidence
+
+Prototype results on 68 captured Stockfish 19 `info` lines, Ryzen 5 3600X, Blood
+0.0.26. The batch rows repeat them 2,000 times (19 MB). Prototypes skip some
+malformed-input handling. The local Clang 23.1.5 has a known optimizer bug, so
+repeat these on another version before relying on small differences.
+
+| Question | Result | Decision |
+|---|---|---|
+| `str` or bytes? | 250 → 173 ns | Take `[u8]`. A `str` still works at the call site |
+| Scalar or SIMD scan? | 173 → 124 ns, or 142 ns reading all fields | 32-byte whitespace mask |
+| Guess the field order? | 142 → 139 ns | No, too little for the extra code |
+| Record size | 104 → 64 bytes, with more fields | One cache line |
+| Write rows or columns while parsing? | 147 or 170 ns | Rows |
+| Sum one field over rows or columns? | 3.2 or 0.29 ns per row | Columns for analysis, on request |
+| Send messages across threads one by one or in 32s? | 268 or 7.5 ns each | Batches only |
+| Parse a large transcript on 1, 6 or 12 threads? | 147, 26 or 22 ns | Split by chunk, from 0.7 |
+
+### What changes in the code
+
+**`Info` becomes plain data.** Today it has five `Option` fields that each carry a
+tag and padding. The new record holds integers and one `seen` bitset, with the
+largest fields first:
+
+```blood
+@derive(Copy, std.SoA)
+pub struct Info {
+    pub nodes: u64 = 0
+    pub nps: u64 = 0
+    pub tbhits: u64 = 0
+    pub score: i32 = 0     // centipawns or mate distance, see `kind`
+    pub time_ms: u32 = 0
+    pub pv: Range = .{}    // two u32 offsets into the batch text
+    pub depth: u16 = 0
+    pub seldepth: u16 = 0
+    pub multipv: u16 = 1
+    pub hashfull: u16 = 0
+    pub wdl: [u16; 3] = [0, 0, 0]
+    pub seen: u16 = 0      // which fields were present
+    pub kind: ScoreKind = .None
+    pub bound: Bound = .Exact
+}
+```
+
+Methods such as `info.nodes_seen()` read the bitset, so callers can still tell a
+missing field from a zero. A value too large for its field counts as malformed.
+
+**Hot and cold data split.** Rare or variable-length data (`string`, `refutation`,
+`currline`, option choices) stays out of `Info` and is stored as ranges.
+
+**A batch is a set of tables, not a list of mixed objects.**
+
+```text
+Batch
+  text     the received bytes, owned once
+  tape     message order: (kind, index)
+  infos    [Info]          64 bytes each
+  others   [Message]       everything else
+```
+
+Loops over evaluations read only `infos`. Clearing a batch keeps its memory, so a
+warmed-up stream stops allocating. Ranges are offsets, so moving a batch to
+another thread moves four buffers and copies no text.
+
+**Columns are a conversion.** `infos` can become `Info.SoA` for analysis over many
+rows. The live path never pays for it.
+
+## Concurrency
+
+Blood uses structured concurrency, not `async`/`await`: functions block, a scope
+owns its tasks, and leaving the scope cancels and joins them. All of it lives in
+`uci_client`. The rules:
+
+1. **The protocol does no I/O.** `session` takes messages and returns what to
+   send or report. It runs the same under a real engine, a replay or a model
+   checker.
+2. **One task owns each engine:** its process, buffers and `session`. Nothing is
+   shared, so there are no locks. Others talk to it through bounded channels.
+3. **Batch what has arrived, never wait to fill a batch.** One read becomes one
+   batch, so a busy engine gets throughput and a quiet one keeps low latency.
+4. **Slow readers can't stall the engine.** Progress keeps only the newest `Info`
+   per MultiPV rank. `bestmove` and errors are never dropped.
+5. **Cancelling is a sequence:** send `stop`, wait for `bestmove` until a deadline,
+   then kill and reap the process. The next search starts only after the previous
+   `bestmove`, because UCI messages don't say which search they belong to.
+6. **Engine handles are `linear`.** The compiler rejects code that forgets to
+   close one.
+7. **The pool counts CPU, not engines.** Engines × threads per engine stays within
+   the limit. Idle workers take the next position from one queue.
+
+### Session states
+
+```text
+Starting ─uciok→ Syncing ─readyok→ Idle ─go→ Searching ─bestmove→ Idle
+                                               │ stop
+                                               ▼
+                                            Stopping ─bestmove→ Idle
+any state ─exit or deadline→ Dead
+```
+
+`pkg/verify` explores every state of this model. It must show that each search
+ends in exactly one `bestmove` or an error, that a late `bestmove` is never given
+to the next search, and that no command is sent in a state that forbids it.
+
+### Testing
+
+`uci_client` depends on an `Engine` service with two layers: a real process, and a
+replay of a captured transcript. Timeouts and races run on Blood's deterministic
+scheduler in virtual time. A small suite runs against real Stockfish.
+
+### Open question for 0.6
+
+The task that owns an engine must react to both process output and a new command.
+Blood's process handle waits on output only. Before building the client, compare
+reading with a short timeout against waiting on the pipe and channel together.
+
+## Repository
+
 - Expected output is committed, so tests need neither Rust nor an engine.
+- `tools/` is a separate package with the replay program, benchmarks and capture
+  script.
