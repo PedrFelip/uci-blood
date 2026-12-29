@@ -1,0 +1,252 @@
+/// Runs real `sh` processes. Every test proves its processes are gone and reaped.
+namespace uci_client
+
+priv const SEC: u64 = 1_000_000_000
+
+priv fn sh(script: str) -> Command {
+    Command { program: "/bin/sh", args: ["-c", script.clone()] }
+}
+
+/// Signal 0 also finds a zombie, so `true` means reaped, not only dead.
+priv fn is_gone(pid: u64) -> bool needs { std.sys.Process } {
+    try { std.sys.Process.kill(pid, 0)?; false } catch { std.os.Errno { code } => code == std.os.ESRCH }
+}
+
+/// Whoever adopts an orphan reaps it, so give that a moment.
+priv fn soon_gone(pid: u64) -> bool needs { std.sys.Process } {
+    let until = std.sync.wait_clock_ns() + 2 * SEC
+    while !is_gone(pid) {
+        if std.sync.wait_clock_ns() > until { return false }
+    }
+    true
+}
+
+priv fn open_fds() -> u64 needs { std.sys.Fs } {
+    (std.sys.Fs.list("/proc/self/fd") ?? []).len()
+}
+
+priv fn next(mut c: Connection, ns: u64) -> str needs { Engine } {
+    let line = std.bytes.Bytes.new()
+    let until = c.deadline_after(ns)
+    try {
+        c.read_line(mut line, until, .None)?
+        line.to_str() ?? "not UTF-8"
+    } catch { e => "<$e>" }
+}
+
+priv fn tell(mut c: Connection, line: str) -> str needs { Engine } {
+    let until = c.deadline_after(5 * SEC)
+    try { c.send_line(line, until)?; "ok" } catch { e => "<$e>" }
+}
+
+/// Answers like a small UCI engine and ends on `quit`.
+priv const POLITE: str = "while read -r l; do case $$l in uci) echo uciok;; quit) exit 3;; *) echo \"got $$l\";; esac; done"
+
+test "a real engine talks, quits and leaves nothing behind" {
+    provide { Engine.Live, std.sys.SystemProcess, std.sys.Fs = std.sys.SystemFs } {
+        let fds = open_fds()
+        let c = Engine.start(sh(POLITE))?
+        let pid = c.pid().to_u64()
+        let running = !is_gone(pid)
+        let seen = [tell(mut c, "uci"), next(mut c, 5 * SEC), tell(mut c, "go depth 1"), next(mut c, 5 * SEC)]
+        let ending = Engine.close(move c, 5 * SEC)
+        assert running && pid > 0
+        assert seen == ["ok", "uciok", "ok", "got go depth 1"]
+        assert ending == .Exited { exit: .Code { code: 3 } }
+        assert is_gone(pid)
+        assert open_fds() == fds
+    }
+}
+
+test "a missing program is StartFailed and leaks no descriptor" {
+    provide { Engine.Live, std.sys.SystemProcess, std.sys.Fs = std.sys.SystemFs } {
+        let fds = open_fds()
+        let failed = try {
+            let c = Engine.start(Command.new("/no/such/engine"))?
+            let _ = Engine.close(move c, 0)
+            false
+        } catch { e => e is .StartFailed { reason } && reason.kind == .NotFound }
+        assert failed
+        assert open_fds() == fds
+    }
+}
+
+test "a silent engine times out on time and stays usable" {
+    provide { Engine.Live, std.sys.SystemProcess } {
+        let c = Engine.start(sh(POLITE))?
+        let pid = c.pid().to_u64()
+        let before = std.sync.wait_clock_ns()
+        let late = next(mut c, 50_000_000)
+        let took = std.sync.wait_clock_ns() - before
+        let seen = [tell(mut c, "uci"), next(mut c, 5 * SEC)]
+        let _ = Engine.close(move c, 5 * SEC)
+        assert late == "<EngineError.TimedOut>"
+        assert took >= 49_000_000 && took < 2 * SEC
+        assert seen == ["ok", "uciok"]
+        assert is_gone(pid)
+    }
+}
+
+test "an engine that ignores quit, EOF and SIGTERM is killed after the grace period" {
+    provide { Engine.Live, std.sys.SystemProcess } {
+        let c = Engine.start(sh("trap '' TERM; echo up; while :; do sleep 0.05; done"))?
+        let pid = c.pid().to_u64()
+        let up = next(mut c, 5 * SEC)
+        let before = std.sync.wait_clock_ns()
+        let ending = Engine.close(move c, 100_000_000)
+        let took = std.sync.wait_clock_ns() - before
+        assert up == "up"
+        assert ending == .Killed
+        assert took >= 99_000_000 && took < 2 * SEC
+        assert is_gone(pid)
+    }
+}
+
+test "helpers die with the engine, even when it exits first" {
+    provide { Engine.Live, std.sys.SystemProcess } {
+        for (script, grace) in [("sleep 60 & echo $$!; read -r l; exit 0", 5 * SEC), ("sleep 60 & echo $$!; wait", 0)] {
+            let c = Engine.start(sh(script))?
+            let pid = c.pid().to_u64()
+            let helper = std.num.parse_u64(next(mut c, 5 * SEC)) ?? 0
+            let before = std.sync.wait_clock_ns()
+            let _ = Engine.close(move c, grace)
+            let took = std.sync.wait_clock_ns() - before
+            assert helper > 0 && took < 2 * SEC
+            assert is_gone(pid)
+            assert soon_gone(helper)
+        }
+    }
+}
+
+test "a crash gives the last words, then Closed" {
+    provide { Engine.Live, std.sys.SystemProcess } {
+        let c = Engine.start(sh("printf 'one\\r\\ntwo'; kill -9 $$$$"))?
+        let pid = c.pid().to_u64()
+        let seen = [next(mut c, 5 * SEC), next(mut c, 5 * SEC), next(mut c, 5 * SEC), next(mut c, 5 * SEC)]
+        let ending = Engine.close(move c, 5 * SEC)
+        assert seen == ["one", "two", "<EngineError.Closed>", "<EngineError.Closed>"]
+        assert ending == .Exited { exit: .Signal { number: 9 } }
+        assert is_gone(pid)
+    }
+}
+
+test "sending is Closed after the output ends, even while the process lives" {
+    provide { Engine.Live, std.sys.SystemProcess } {
+        let c = Engine.start(sh("exec >&-; exec sleep 60"))?
+        let seen = [next(mut c, 5 * SEC), tell(mut c, "go")]
+        let ending = Engine.close(move c, 0)
+        assert seen == ["<EngineError.Closed>", "<EngineError.Closed>"]
+        assert ending == .Killed
+    }
+}
+
+test "sending to an engine that closed its input is Closed, not SIGPIPE" {
+    provide { Engine.Live, std.sys.SystemProcess } {
+        let c = Engine.start(sh("exec <&-; echo up; exec sleep 60"))?
+        let seen = [next(mut c, 5 * SEC), tell(mut c, "go"), tell(mut c, "go")]
+        let _ = Engine.close(move c, 0)
+        assert seen == ["up", "<EngineError.Closed>", "<EngineError.Closed>"]
+    }
+}
+
+test "another task cancels a read, and the engine still answers" {
+    provide { Engine.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let c = Engine.start(sh(POLITE))?
+        let pid = c.pid().to_u64()
+        let stop = std.tasks.CancelSource.new()
+        // Never notified: it only gives the read time to block first.
+        let pause = std.sync.WaitFlag.new()
+        let until = c.deadline_after(20 * SEC)
+        let line = std.bytes.Bytes.new()
+        let before = std.sync.wait_clock_ns()
+        let cancelled = scope {
+            let t = fork {
+                let _ = pause.wait_timeout(30_000_000)
+                stop.cancel()
+            }
+            let got = try { c.read_line(mut line, until, .Some(stop))?; false } catch { e => e == .Cancelled }
+            t.join_ok()
+            got
+        }
+        let took = std.sync.wait_clock_ns() - before
+        stop.close()
+        pause.close()
+        let seen = [tell(mut c, "stop"), next(mut c, 5 * SEC)]
+        let _ = Engine.close(move c, 5 * SEC)
+        assert cancelled && took >= 29_000_000 && took < 5 * SEC
+        assert seen == ["ok", "got stop"]
+        assert is_gone(pid)
+    }
+}
+
+test "a cancelled scope ends the read and kills without waiting" {
+    provide { Engine.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let pid = std.sync.Atomic.new<u64>(0)
+        let cancelled = std.sync.Atomic.new<bool>(false)
+        let before = std.sync.wait_clock_ns()
+        let timed_out = try {
+            with_timeout(std.time.Duration { ns: 100_000_000 }) {
+                let c = Engine.start(sh("echo up; exec sleep 60"))?
+                pid.store(c.pid().to_u64(), .Release)
+                let _ = next(mut c, 5 * SEC)
+                cancelled.store(next(mut c, 30 * SEC) == "<EngineError.Cancelled>", .Release)
+                let _ = Engine.close(move c, 30 * SEC)
+            }
+            false
+        } catch { std.tasks.Timeout {} => true, _ => ? }
+        let took = std.sync.wait_clock_ns() - before
+        assert timed_out && cancelled.load(.Acquire)
+        assert took < 5 * SEC
+        assert pid.load(.Acquire) > 0 && is_gone(pid.load(.Acquire))
+    }
+}
+
+priv fn give_up(mut pid: u64) needs { Engine } fails { EngineError } {
+    let c = Engine.start(sh("exec sleep 60"))?
+    defer { let _ = Engine.close(move c, 0) }
+    pid = c.pid().to_u64()
+    let line = std.bytes.Bytes.new()
+    let until = c.deadline_after(1_000_000)
+    c.read_line(mut line, until, .None)?
+}
+
+test "a caller that fails with a deferred close leaves no process" {
+    provide { Engine.Live, std.sys.SystemProcess } {
+        let pid: u64 = 0
+        let failed = try { give_up(mut pid)?; false } catch { e => e == .TimedOut }
+        assert failed && pid > 0
+        assert is_gone(pid)
+    }
+}
+
+test "full pipes in both directions don't deadlock" {
+    provide { Engine.Live, std.sys.SystemProcess } {
+        // Writes 200,000 bytes before it reads a command longer than a pipe holds.
+        let c = Engine.start(sh("head -c 200000 /dev/zero | tr '\\0' x; echo; read -r l; echo $${#l}"))?
+        let long = std.bytes.Bytes.from_vec(Vec.filled<u8>(150_000, 'm'))
+        let until = c.deadline_after(20 * SEC)
+        let sent = try { c.send_line(long, until)?; "ok" } catch { e => "<$e>" }
+        let first = next(mut c, 20 * SEC).len()
+        let second = next(mut c, 20 * SEC)
+        let _ = Engine.close(move c, 5 * SEC)
+        assert sent == "ok"
+        assert first == 200_000
+        assert second == "150000"
+    }
+}
+
+test "a command cut in half by its deadline blocks later commands" {
+    provide { Engine.Live, std.sys.SystemProcess } {
+        let c = Engine.start(sh("exec sleep 60"))?
+        let pid = c.pid().to_u64()
+        let long = std.bytes.Bytes.from_vec(Vec.filled<u8>(300_000, 'm'))
+        let until = c.deadline_after(50_000_000)
+        let torn = try { c.send_line(long, until)?; false } catch { e => e == .TimedOut }
+        let later = tell(mut c, "stop")
+        let ending = Engine.close(move c, 0)
+        assert torn
+        assert later == "<EngineError.Closed>"
+        assert ending == .Killed
+        assert is_gone(pid)
+    }
+}

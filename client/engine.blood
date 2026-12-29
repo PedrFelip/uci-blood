@@ -1,0 +1,82 @@
+/// Starts and closes engines. [[Engine.Live]] runs a process, [[Engine.Replay]] a [[Script]].
+namespace uci_client
+
+/// The engine to start. `program` is looked up on `PATH` when it is a bare name.
+pub struct Command {
+    pub program: str
+    pub args: Vec<str> = []
+    /// Working directory, or the current one when empty.
+    pub cwd: str = ""
+    /// Most output held while nobody reads it. It also limits the length of a line.
+    pub max_buffer_bytes: u64 = 1_048_576
+}
+
+pub fn Command.new(program: str) -> Command { Command { program: program.clone() } }
+
+/// Why an engine call failed. After `TimedOut` or `Cancelled`, reading can go on.
+@derive(Eq, Show)
+pub enum EngineError {
+    /// The process didn't start.
+    StartFailed { reason: std.sys.IoError }
+    /// The deadline passed first. Partial input stays buffered.
+    TimedOut
+    /// The caller's `CancelSource` or task scope was cancelled first.
+    Cancelled
+    /// The engine closed its end, or a command was cut in half by a deadline.
+    Closed
+    /// The command holds CR, LF or NUL.
+    InvalidLine
+    /// Unread output passed `Command.max_buffer_bytes` without a complete line. `read_some` can still take it.
+    BufferFull
+    Io { reason: std.sys.IoError }
+    /// Replay only: the command isn't the next one in the script.
+    Unexpected { expected: str, got: str }
+}
+
+/// How a closed engine ended.
+@derive(Copy, Eq, Show)
+pub enum Ending {
+    /// It ended by itself, before the grace period did.
+    Exited { exit: std.sys.Exit }
+    /// It was still running, so it was killed.
+    Killed
+}
+
+/// Starts engines and closes them. Use a connection only under the layer that started it.
+pub shareable service Engine {
+    fn start(command: Command) -> Connection fails { EngineError }
+    /// Sends `quit`, closes stdin and waits up to `grace_ns` for the engine to end. Then
+    /// kills whatever is left of its process group and reaps it. A grace of 0, or a
+    /// cancelled task scope, kills at once.
+    fn close(move c: Connection, grace_ns: u64) -> Ending
+
+    // What a [[Connection]] is built on. Call its methods instead.
+    /// The connection's clock.
+    fn now(c: Connection) -> u64
+    /// One read. 0 means the engine closed its output.
+    fn receive(mut c: Connection, deadline: Deadline, cancel: Option<view std.tasks.CancelSource>) -> u64 fails { EngineError }
+    /// Writes a valid `line` and a line end.
+    fn write(mut c: Connection, line: [u8], deadline: Deadline) fails { EngineError }
+}
+
+/// Runs a real process.
+pub layer Engine.Live: Engine needs { std.sys.Process } {
+    fn start(command: Command) -> Connection fails { EngineError } { process_start(command)? }
+    fn close(move c: Connection, grace_ns: u64) -> Ending { process_close(move c, grace_ns) }
+    fn now(_c: Connection) -> u64 { std.sync.wait_clock_ns() }
+    fn receive(mut c: Connection, deadline: Deadline, cancel: Option<view std.tasks.CancelSource>) -> u64 fails { EngineError } {
+        process_read(mut c.child[0], mut c.input, deadline, cancel)?
+    }
+    fn write(mut c: Connection, line: [u8], deadline: Deadline) fails { EngineError } { process_send(mut c, line, deadline)? }
+}
+
+/// Plays `script` from the beginning on every `start`, whatever the command is.
+pub layer Engine.Replay(move script: Script): Engine {
+    fn start(command: Command) -> Connection fails { EngineError } { replay_start(script, command) }
+    fn close(move c: Connection, grace_ns: u64) -> Ending { replay_close(move c, grace_ns) }
+    fn now(c: Connection) -> u64 { c.tape.now }
+    fn receive(mut c: Connection, deadline: Deadline, _cancel: Option<view std.tasks.CancelSource>) -> u64 fails { EngineError } {
+        tape_read(mut c.tape, mut c.input, deadline)?
+    }
+    fn write(mut c: Connection, line: [u8], _deadline: Deadline) fails { EngineError } { tape_send(mut c.tape, line)? }
+}

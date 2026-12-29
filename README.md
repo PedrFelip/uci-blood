@@ -118,6 +118,26 @@ non-coordinate token. A PV ends this scan too.
 
 Nothing here checks whether moves are legal or a FEN is valid.
 
+## Client (in progress)
+
+`client/` is a second package, `uci_client`. It starts an engine and exchanges lines
+with it. It doesn't use the parsers yet. `Connection` is linear, so code that forgets
+to close an engine doesn't compile.
+
+```blood
+provide { uci_client.Engine.Live, std.sys.SystemProcess } {
+    let c = uci_client.Engine.start(uci_client.Command.new("stockfish"))?
+    defer { let _ = uci_client.Engine.close(move c, 1_000_000_000) }
+    let until = c.deadline_after(5_000_000_000)
+    let line = std.bytes.Bytes.new()
+    c.send_line("uci", until)?
+    while (line.to_str() ?? "") != "uciok" { c.read_line(mut line, until, .None)? }
+}
+```
+
+In tests, provide `uci_client.Engine.Replay(script)` instead: no process runs, and
+time is virtual. The [plan](docs/plans/0.6-client.md) lists the rules and limits.
+
 ## Develop
 
 ```sh

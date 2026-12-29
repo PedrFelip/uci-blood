@@ -1,0 +1,206 @@
+namespace uci_client
+
+priv const MS: u64 = 1_000_000
+
+priv fn play(move steps: Vec<Step>) -> Script { Script { steps: move steps } }
+
+/// Reads one line within `ms` of virtual time, or says why not.
+priv fn line_within(mut c: Connection, ms: u64) -> str needs { Engine } {
+    let line = std.bytes.Bytes.new()
+    let until = c.deadline_after(ms * MS)
+    try {
+        c.read_line(mut line, until, .None)?
+        line.to_str() ?? "not UTF-8"
+    } catch { e => "<$e>" }
+}
+
+priv fn send(mut c: Connection, line: str) -> str needs { Engine } {
+    let until = c.deadline_after(MS)
+    try { c.send_line(line, until)?; "ok" } catch { e => "<$e>" }
+}
+
+test "a replayed handshake answers line by line and ends" {
+    let script = play([
+        .Output { bytes: "Stockfish 19\n" }
+        .Expect { line: "uci" }
+        .Output { bytes: "id name Stockfish 19\nuciok\n" }
+        .Expect { line: "quit" }
+        .Exit { exit: .Code { code: 0 } }
+    ])
+    provide { Engine.Replay(move script) } {
+        let c = Engine.start(Command.new("any"))?
+        let seen = [line_within(mut c, 10), send(mut c, "uci"), line_within(mut c, 10), line_within(mut c, 10)]
+        let pid = c.pid()
+        let ending = Engine.close(move c, MS)
+        assert seen == ["Stockfish 19", "ok", "id name Stockfish 19", "uciok"]
+        assert pid == 0
+        assert ending == .Exited { exit: .Code { code: 0 } }
+    }
+}
+
+test "every start plays the script from the beginning" {
+    provide { Engine.Replay(play([.Output { bytes: "one\n" }])) } {
+        for _ in 0..2 {
+            let c = Engine.start(Command.new("any"))?
+            let line = line_within(mut c, 1)
+            let _ = Engine.close(move c, 0)
+            assert line == "one"
+        }
+    }
+}
+
+test "any chunking gives the same lines" (seed: u64) {
+    let text = "info depth 1\r\n\nbestmove e2e4 ponder e7e5\nlast"
+    let state = seed * 2_654_435_761 + 1
+    let steps: Vec<Step> = []
+    let at: u64 = 0
+    while at < text.len() {
+        state = (state * 48_271) % 2_147_483_647
+        let end = std.num.min(at + 1 + state % 9, text.len())
+        steps.push(.Output { bytes: text[at..end].clone() })
+        if state % 3 == 0 { steps.push(.Wait { ns: MS }) }
+        at = end
+    }
+    steps.push(.Exit { exit: .Code { code: 0 } })
+    provide { Engine.Replay(play(move steps)) } {
+        let c = Engine.start(Command.new("any"))?
+        let lines = [line_within(mut c, 100) for _ in 0..5]
+        let _ = Engine.close(move c, 0)
+        assert lines == ["info depth 1", "", "bestmove e2e4 ponder e7e5", "last", "<EngineError.Closed>"]
+    }
+}
+
+test "a deadline in the middle of a line keeps the first half" {
+    let script = play([
+        .Output { bytes: "best" }
+        .Wait { ns: 30 * MS }
+        .Output { bytes: "move e2e4\n" }
+    ])
+    provide { Engine.Replay(move script) } {
+        let c = Engine.start(Command.new("any"))?
+        let seen = [line_within(mut c, 10), line_within(mut c, 19), line_within(mut c, 1)]
+        let _ = Engine.close(move c, 0)
+        assert seen == ["<EngineError.TimedOut>", "<EngineError.TimedOut>", "bestmove e2e4"]
+    }
+}
+
+test "a line already received beats an expired deadline" {
+    provide { Engine.Replay(play([.Output { bytes: "a\nb\n" }])) } {
+        let c = Engine.start(Command.new("any"))?
+        let seen = [line_within(mut c, 0), line_within(mut c, 0), line_within(mut c, 0)]
+        let _ = Engine.close(move c, 0)
+        assert seen == ["a", "b", "<EngineError.TimedOut>"]
+    }
+}
+
+test "after a cancelled wait the engine still takes stop" {
+    let script = play([
+        .Expect { line: "go infinite" }
+        .Output { bytes: "info depth 1\ninfo de" }
+        .Cancel
+        .Expect { line: "stop" }
+        .Output { bytes: "pth 2\nbestmove e2e4\n" }
+    ])
+    provide { Engine.Replay(move script) } {
+        let c = Engine.start(Command.new("any"))?
+        let seen = [
+            send(mut c, "go infinite"), line_within(mut c, 5), line_within(mut c, 5),
+            send(mut c, "stop"), line_within(mut c, 5), line_within(mut c, 5),
+        ]
+        let _ = Engine.close(move c, 0)
+        assert seen == ["ok", "info depth 1", "<EngineError.Cancelled>", "ok", "info depth 2", "bestmove e2e4"]
+    }
+}
+
+test "a cancelled source wins over a buffered line and loses nothing" {
+    provide { Engine.Replay(play([.Output { bytes: "a\nb\n" }])) } {
+        let c = Engine.start(Command.new("any"))?
+        let first = line_within(mut c, 1)
+        let stop = std.tasks.CancelSource.new()
+        stop.cancel()
+        let line = std.bytes.Bytes.new()
+        let until = c.deadline_after(MS)
+        let cancelled = try { c.read_line(mut line, until, .Some(stop))?; false } catch { e => e == .Cancelled }
+        stop.close()
+        let second = line_within(mut c, 1)
+        let _ = Engine.close(move c, 0)
+        assert first == "a" && cancelled && second == "b"
+    }
+}
+
+test "commands may be sent early but must match the script" {
+    let script = play([.Output { bytes: "x\n" }, .Expect { line: "isready" }, .Output { bytes: "readyok\n" }])
+    provide { Engine.Replay(move script) } {
+        let c = Engine.start(Command.new("any"))?
+        let until = c.deadline_after(MS)
+        let wrong = try { c.send_line("stop", until)?; false } catch {
+            e => e == .Unexpected { expected: "isready", got: "stop" }
+        }
+        let seen = [send(mut c, "isready"), line_within(mut c, 1), line_within(mut c, 1)]
+        let extra = try { c.send_line("go", until)?; false } catch { e => e == .Unexpected { expected: "", got: "go" } }
+        let _ = Engine.close(move c, 0)
+        assert wrong && extra
+        assert seen == ["ok", "x", "readyok"]
+    }
+}
+
+test "a command can't smuggle in another one" {
+    provide { Engine.Replay(play([.Expect { line: "stop" }])) } {
+        let c = Engine.start(Command.new("any"))?
+        let seen = [send(mut c, "stop\nquit"), send(mut c, "stop\r"), send(mut c, "stop\0"), send(mut c, "stop")]
+        let _ = Engine.close(move c, 0)
+        assert seen == ["<EngineError.InvalidLine>", "<EngineError.InvalidLine>", "<EngineError.InvalidLine>", "ok"]
+    }
+}
+
+test "sending to an engine that ended is Closed" {
+    provide { Engine.Replay(play([.Exit { exit: .Signal { number: 11 } }])) } {
+        let c = Engine.start(Command.new("any"))?
+        let seen = [line_within(mut c, 1), send(mut c, "go")]
+        let ending = Engine.close(move c, MS)
+        assert seen == ["<EngineError.Closed>", "<EngineError.Closed>"]
+        assert ending == .Exited { exit: .Signal { number: 11 } }
+    }
+}
+
+test "output without a line end stops at the limit" {
+    provide { Engine.Replay(play([.Output { bytes: "0123456789" }])) } {
+        let command = Command.new("any")
+        command.max_buffer_bytes = 8
+        let c = Engine.start(command)?
+        let seen = [line_within(mut c, 1), line_within(mut c, 1)]
+        let into = std.bytes.Bytes.new()
+        let until = c.deadline_after(MS)
+        let n = c.read_some(mut into, until, .None) ?? 0
+        let _ = Engine.close(move c, 0)
+        assert seen == ["<EngineError.BufferFull>", "<EngineError.BufferFull>"]
+        assert n == 10
+    }
+}
+
+test "read_some appends what is buffered, then one chunk" {
+    provide { Engine.Replay(play([.Output { bytes: "a\nbc" }, .Output { bytes: "d\n" }])) } {
+        let c = Engine.start(Command.new("any"))?
+        let first = line_within(mut c, 1)
+        let into = std.bytes.Bytes.new()
+        let until = c.deadline_after(MS)
+        let a = c.read_some(mut into, until, .None) ?? 0
+        let b = c.read_some(mut into, until, .None) ?? 0
+        let none = try { let _ = c.read_some(mut into, until, .None)?; false } catch { e => e == .TimedOut }
+        let _ = Engine.close(move c, 0)
+        assert first == "a" && a == 2 && b == 2 && none
+        assert into.to_str()? == "bcd\n"
+    }
+}
+
+test "closing kills an engine that outlives its grace period" {
+    let steps: [(u64, Ending); 2] = [(5, .Exited { exit: .Code { code: 0 } }), (50, .Killed)]
+    for (ms, want) in steps {
+        let script = play([.Output { bytes: "unread\n" }, .Expect { line: "quit" }, .Wait { ns: ms * MS }, .Exit { exit: .Code { code: 0 } }])
+        provide { Engine.Replay(move script) } {
+            let c = Engine.start(Command.new("any"))?
+            let ending = Engine.close(move c, 10 * MS)
+            assert ending == want
+        }
+    }
+}
