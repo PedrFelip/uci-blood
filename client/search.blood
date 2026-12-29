@@ -8,6 +8,15 @@ priv fn advance(mut c: Connection, event: uci.session.Event) -> uci.session.Effe
     t.effect
 }
 
+// Drain already received lines, but never extend the deadline by reading
+// another chunk from an engine that continuously writes progress.
+priv fn expired_without_line(c: Connection, until: Deadline) -> bool needs { Engine } {
+    if Engine.now(c) < until.at { return false }
+    let b = c.input.view_of()
+    if c.ended && c.head < b.len { return false }
+    std.bytes.find_byte(b, c.head, b.len, '\n') == b.len
+}
+
 /// Use once on a fresh connection. Zero leaves the engine's Threads option alone.
 pub fn handshake(mut c: Connection, threads: u32, timeout_ns: u64) needs { Engine } fails { EngineError } {
     if c.phase != .Starting { fail .Closed }
@@ -16,7 +25,7 @@ pub fn handshake(mut c: Connection, threads: u32, timeout_ns: u64) needs { Engin
     c.send_line("uci", until)?
     let line = std.bytes.Bytes.new()
     while c.phase != .Idle {
-        if Engine.now(c) >= until.at { fail .TimedOut }
+        if expired_without_line(c, until) { fail .TimedOut }
         c.read_line(mut line, until, .None)?
         match uci.parse(line) {
             .Some(.UciOk) => {
@@ -35,7 +44,7 @@ priv fn collect(mut c: Connection, until: Deadline, cancel: Option<view std.task
     let line = std.bytes.Bytes.new()
     let progress = Progress {}
     loop {
-        if Engine.now(c) >= until.at { fail .TimedOut }
+        if expired_without_line(c, until) { fail .TimedOut }
         c.read_line(mut line, until, cancel)?
         match uci.parse(line) {
             .Some(.Info(info)) => record(mut progress, info, line)

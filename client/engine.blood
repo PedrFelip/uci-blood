@@ -7,7 +7,7 @@ pub struct Command {
     pub args: Vec<str> = []
     /// Working directory, or the current one when empty.
     pub cwd: str = ""
-    /// Most output held while nobody reads it. It also limits the length of a line.
+    /// Stop requesting chunks at this unread byte count. A final chunk can exceed it.
     pub max_buffer_bytes: u64 = 1_048_576
 }
 

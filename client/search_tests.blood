@@ -92,3 +92,24 @@ test "live Stockfish smoke when UCI_STOCKFISH is set" {
         assert !r.best.is_empty() && r.progress.by_rank.len() == 1
     }
 }
+
+test "buffered replies at the deadline beat timeout" {
+    let script = play([
+        .Expect { line: "uci" }
+        .Output { bytes: "uciok\n" }
+        .Expect { line: "isready" }
+        .Wait { ns: MS }
+        .Output { bytes: "id name Late\nreadyok\n" }
+        .Expect { line: "position startpos" }
+        .Expect { line: "go depth 1" }
+        .Wait { ns: MS }
+        .Output { bytes: "info depth 1\nbestmove d2d4\n" }
+    ])
+    provide { Engine.Replay(move script) } {
+        let c = Engine.start(Command.new("demo"))?
+        defer { let _ = Engine.close(move c, 0) }
+        handshake(mut c, 0, MS)?
+        let r = search(mut c, "position startpos", "go depth 1", MS, 0, .None)?
+        assert r.best == "d2d4"
+    }
+}

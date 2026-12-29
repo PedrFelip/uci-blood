@@ -169,8 +169,9 @@ to the next search, and that no command is sent in a state that forbids it.
 
 `uci_client` depends on an `Engine` service with two layers: a real process, and a
 replay of a script with its own virtual clock. Timeouts and cancellation are therefore
-deterministic. Process cleanup is tested on real `sh` processes. Still to come: scripts from
-captured transcripts, races between tasks, and a small suite against real Stockfish.
+deterministic. A script replays a captured Stockfish search. Cleanup tests use
+real sh processes, and an optional smoke test starts Stockfish. Race exploration
+across tasks remains outside the replay model.
 
 ### Waiting for output and commands
 
