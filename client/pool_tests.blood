@@ -87,3 +87,31 @@ test "two CPU slots bound the number of engines across a longer batch" {
         for r in rows { assert best_of(r) == "d2d4" }
     }
 }
+
+test "invalid pool rejects even an empty queue" {
+    provide { Engine.Replay(play([])), std.tasks.PoolTasks } {
+        let bad = try {
+            let _ = batch_pool(1, 2).run(Command.new("empty"), [])?
+            false
+        } catch { PoolError.InvalidLimits => true }
+        assert bad
+    }
+}
+
+test "pool retires timed out searches and reports every index" {
+    let script = play([
+        .Expect { line: "uci" }
+        .Output { bytes: "uciok\n" }
+        .Expect { line: "setoption name Threads value 1" }
+        .Expect { line: "isready" }
+        .Output { bytes: "readyok\n" }
+        .Expect { line: "position startpos moves e2e4" }
+        .Expect { line: "go depth 1" }
+        .Expect { line: "stop" }
+    ])
+    provide { Engine.Replay(move script), std.tasks.PoolTasks } {
+        let rows = batch_pool(1, 1).run(Command.new("slow"), [job("e2e4"), job("e2e4")])?
+        assert rows.len() == 2
+        for r in rows { assert r is .Err(.TimedOut) }
+    }
+}

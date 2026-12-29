@@ -1,0 +1,11 @@
+id name Cipher 1.0
+id author Div2417
+option name Hash type spin default 128 min 1 max 1024
+option name Ponder type check default false
+option name EvalFile type string default /tmp/uci-blood-engines.TFx2ql/cipher/src/nn-62ef826d1a6d.nnue
+uciok
+readyok
+info depth 1 score cp 58 nodes 60 time 0 nps 60 pv d2d4
+info depth 2 score cp 208 nodes 146 time 0 nps 146 pv g1f3 c7c6
+info depth 3 score cp 58 nodes 961 time 1 nps 961000 pv d2d4 e5d4 d1d4
+bestmove d2d4

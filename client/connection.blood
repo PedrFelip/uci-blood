@@ -113,3 +113,10 @@ priv fn make_room(mut c: Connection) fails { EngineError } {
         c.head = 0
     }
 }
+
+/// Like [[Engine.close]], but chooses the backend from the connection even when
+/// the active Engine layer has changed. Requires process authority to reap a child.
+pub fn Connection.close_with_process(move c: Connection, grace_ns: u64) -> Ending needs { std.sys.Process } {
+    if c.child.is_empty() { return replay_close(move c, grace_ns) }
+    process_close(move c, grace_ns)
+}

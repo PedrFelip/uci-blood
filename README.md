@@ -4,21 +4,16 @@ A parser for the [Universal Chess Interface](https://backscattering.de/chess/uci
 written in [Blood](https://github.com/anomalyco/blood). It parses individual engine lines
 without allocating heap memory.
 
-Version 0.7 reads engine messages in batches, tracks protocol state and
-reads and writes GUI commands.
-The [roadmap](docs/roadmap.md) covers
-the rest of the protocol. Blood is pre-alpha, so this package pins 0.0.26, and
-its API can change before 1.0.
+The 1.0 source API has two packages. Use `uci` for commands, messages,
+batches and protocol state without I/O. Add `uci_client` for real engines,
+scripted replay, pools and parallel transcripts. See the [API contract](docs/api.md)
+and [roadmap](docs/roadmap.md).
 
-## Install
+## Try this checkout
 
-The command below installs the last tagged release. The examples use the
-unreleased 0.7 API. To verify them, run
-`blood test` in this checkout.
-
-```sh
-blood pkg add github:PedrFelip/uci-blood@v0.1.0 --name uci
-```
+Use Blood 0.0.26 and run `blood pkg fetch`, then `blood test` at the workspace
+root. The examples below use the 1.0 sources. This checkout does not require a
+release tag. The older v0.1.0 tag has a different API.
 
 ## Use
 
@@ -146,7 +141,7 @@ deferred close. Abrupt host termination and detached helpers are outside
 the process group guarantee.
 
 To run the optional real-engine smoke test, set UCI_STOCKFISH to the executable
-path and run `BLOOD_NO_VERDICT_CACHE=1 blood test -k "live Stockfish"`.
+path and run `bash tools/stockfish_smoke.sh`. The script requires an executable.
 
 In tests, provide `uci_client.Engine.Replay(script)` instead: no process runs, and
 time is virtual. The [plan](docs/plans/0.6-client.md) lists the rules and limits.
@@ -154,7 +149,9 @@ time is virtual. The [plan](docs/plans/0.6-client.md) lists the rules and limits
 ## Develop
 
 ```sh
+blood pkg fetch
 blood check
+bash tools/check_api.sh
 blood lint
 blood test
 blood test --seeds 256 # property tests only
@@ -168,10 +165,6 @@ edge cases. `fixtures/*.expected` holds the parser's reviewed output, which was
 checked against [EngineRoom](https://github.com/PedrFelip/EngineRoom)'s Rust
 parser. To capture new searches, run `python3 tools/capture.py /path/to/stockfish`.
 Results vary between runs, so review the fixtures and update the expected output.
-
-## License
-
-[MIT](LICENSE)
 
 ## Streams and sessions
 
@@ -204,3 +197,8 @@ call, even for an empty queue.
 For offline data, `uci_client.parse_transcript(bytes, workers)` needs only
 Tasks. It rejects zero workers, borrows input until the tasks join and
 returns owned batches in input order. A long line stays in one batch.
+
+
+## License
+
+[MIT](LICENSE)

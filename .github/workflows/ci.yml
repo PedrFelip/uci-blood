@@ -21,8 +21,18 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood pkg fetch
       - run: blood check
+      - run: bash tools/check_api.sh
       - run: blood lint
+      - name: Verify session safety and conditional progress
+        run: BLOOD_NO_VERDICT_CACHE=1 blood test -k Proved
       - run: blood test
+      - name: Run Stockfish integration when available
+        run: |
+          if command -v stockfish || test -x /usr/games/stockfish; then
+            UCI_STOCKFISH="$(command -v stockfish || echo /usr/games/stockfish)" bash tools/stockfish_smoke.sh
+          else
+            echo 'Live Stockfish integration skipped (no executable).' >> "$GITHUB_STEP_SUMMARY"
+          fi
       - run: blood test --seeds 256 # property tests only
       - name: Check instructions, allocations and buffer copies
         shell: bash

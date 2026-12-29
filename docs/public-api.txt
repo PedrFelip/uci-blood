@@ -1,0 +1,70 @@
+pub enum uci.Bound
+pub enum uci.Command
+pub enum uci.Field
+pub enum uci.Message
+pub enum uci.OptionKind
+pub enum uci.Row
+pub enum uci.ScoreKind
+pub enum uci.Status
+pub enum uci.session.Effect
+pub enum uci.session.Event
+pub enum uci.session.Phase
+pub enum uci_client.Ending
+pub enum uci_client.EngineError
+pub enum uci_client.PoolError
+pub enum uci_client.Step
+pub fn uci.Batch.clear(mut b: Batch)
+pub fn uci.Batch.line(b: Batch, index: u64) -> [u8]
+pub fn uci.Batch.message(b: Batch, index: u64) -> Option<Message>
+pub fn uci.Choices.next(mut c: Choices, line: [u8]) -> Option<Range>
+pub fn uci.Info.has(i: Info, f: Field) -> bool
+pub fn uci.Range.is_empty(r: Range) -> bool
+pub fn uci.Range.of(r: Range, line: [u8]) -> [u8]
+pub fn uci.Stream.feed(mut s: Stream, chunk: [u8], mut b: Batch)
+pub fn uci.Stream.finish(mut s: Stream, mut b: Batch)
+pub fn uci.parse(line: [u8]) -> Option<Message>
+pub fn uci.parse_bestmove(line: [u8]) -> Option<BestMove>
+pub fn uci.parse_command(line: [u8]) -> Option<Command>
+pub fn uci.parse_info(line: [u8]) -> Option<Info>
+pub fn uci.parse_info_extra(line: [u8]) -> Option<InfoExtra>
+pub fn uci.session.start() -> Transition
+pub fn uci.session.step(phase: Phase, event: Event) -> Transition
+pub fn uci.write_command(mut out: std.bytes.Bytes, c: Command) fails { InvalidCommand }
+pub fn uci_client.Command.new(program: str) -> Command
+pub fn uci_client.Connection.close_with_process(move c: Connection, grace_ns: u64) -> Ending needs { std.sys.Process }
+pub fn uci_client.Connection.deadline_after(c: Connection, ns: u64) -> Deadline needs { Engine }
+pub fn uci_client.Connection.pid(c: Connection) -> u32
+pub fn uci_client.Connection.read_line(mut c: Connection, mut line: std.bytes.Bytes, deadline: Deadline, cancel: Option<view std.tasks.CancelSource>) needs { Engine } fails { EngineError }
+pub fn uci_client.Connection.read_some(mut c: Connection, mut into: std.bytes.Bytes, deadline: Deadline, cancel: Option<view std.tasks.CancelSource>) -> u64 needs { Engine } fails { EngineError }
+pub fn uci_client.Connection.send_line(mut c: Connection, line: [u8], deadline: Deadline) needs { Engine } fails { EngineError }
+pub fn uci_client.Pool.capacity(p: Pool, count: u64) -> u64 fails { PoolError }
+pub fn uci_client.Pool.run(p: Pool, cmd: Command, jobs: [Job]) -> Vec<Result<SearchResult, EngineError>> needs { Engine, std.tasks.Tasks } fails { PoolError }
+pub fn uci_client.Progress.observe(mut p: Progress, batch: uci.Batch, index: u64)
+pub fn uci_client.handshake(mut c: Connection, threads: u32, timeout_ns: u64) needs { Engine } fails { EngineError }
+pub fn uci_client.parse_transcript(input: [u8], workers: u64) -> Vec<uci.Batch> needs { std.tasks.Tasks } fails { InvalidTranscriptWorkers }
+pub fn uci_client.search(mut c: Connection, position: [u8], go: [u8], timeout_ns: u64, grace_ns: u64, cancel: Option<view std.tasks.CancelSource>) -> SearchResult needs { Engine } fails { EngineError }
+pub layer uci_client.Engine.Live: Engine needs { std.sys.Process }
+pub layer uci_client.Engine.Replay(move script: Script): Engine
+pub linear struct uci_client.Connection
+pub shareable service uci_client.Engine
+pub struct uci.Batch
+pub struct uci.BestMove
+pub struct uci.Choices
+pub struct uci.EngineOption
+pub struct uci.Entry
+pub struct uci.Go
+pub struct uci.Info
+pub struct uci.InfoExtra
+pub struct uci.InvalidCommand
+pub struct uci.Range
+pub struct uci.Stream
+pub struct uci.session.Transition
+pub struct uci_client.Command
+pub struct uci_client.Deadline
+pub struct uci_client.InvalidTranscriptWorkers
+pub struct uci_client.Job
+pub struct uci_client.Pool
+pub struct uci_client.Progress
+pub struct uci_client.Script
+pub struct uci_client.SearchResult
+pub struct uci_client.Variation

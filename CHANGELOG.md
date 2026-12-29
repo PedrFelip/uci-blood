@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.0 (unreleased)
+
+- Documented the stable source API and added a signature check.
+- Added Cipher and WukongJS compatibility tests alongside Stockfish.
+- Preserved useful evaluations across administrative output and retired
+  connections with buffered data after a terminal reply.
+- Replay skips empty chunks and never matches commands after exit.
+- Added explicit process-aware close for mixed engine scopes.
+
 ## 0.7.0 (unreleased)
 
 - Added ordered engine pool searches and parallel transcript parsing.

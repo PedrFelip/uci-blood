@@ -1,0 +1,49 @@
+namespace uci_tools.replay
+
+test "Cipher and WukongJS captures survive fragmented delivery" {
+    provide { std.sys.Host } {
+        for name in ["cipher", "wukong"] {
+            let input = std.sys.Fs.read_text("fixtures/engines/$name.uci")?
+            let expected = std.sys.Fs.read_text("fixtures/engines/$name.expected")?
+            let rendered = ""
+            for line in input.lines() {
+                if !line.is_empty() { rendered.push(render(line)); rendered.push("\n") }
+            }
+            assert rendered == expected
+            let bytes: [u8] = input
+            let cipher = name == "cipher"
+            let widths: [u64; 3] = [1, 31, 4096]
+            for width in widths {
+                let stream = uci.Stream {}
+                let batch = uci.Batch {}
+                let pos: u64 = 0
+                while pos < bytes.len {
+                    let end = std.num.min(bytes.len, pos + width)
+                    stream.feed(bytes[pos..end], mut batch)
+                    pos = end
+                }
+                stream.finish(mut batch)
+                let first: u64 = if cipher { 0 } else { 1 }
+                if !cipher { assert batch.message(0).is_none() }
+                let assert .Some(.IdName(id)) = batch.message(first)
+                assert (std.text.from_utf8_slice(id.of(batch.line(first))) ?? "") == (if cipher { "Cipher 1.0" } else { "WukongJS 1.5a" })
+                assert batch.message(first + 1) is .Some(.IdAuthor(_))
+                let count: u64 = if cipher { 3 } else { 1 }
+                for j in 0..count { assert batch.message(first + j + 2) is .Some(.Option(_)) }
+                assert batch.message(first + count + 2) is .Some(.UciOk)
+                assert batch.message(first + count + 3) is .Some(.ReadyOk)
+                assert batch.infos.len() == 3
+                let last = batch.tape.len() - 1
+                let assert .Some(.BestMove(m)) = batch.message(last)
+                let best = if cipher { "d2d4" } else { "b1c3" }
+                assert (std.text.from_utf8_slice(m.best.of(batch.line(last))) ?? "") == best
+                let scores: [i32; 3] = if cipher { [58, 208, 58] } else { [10, -38, 2] }
+                for j in 0..3 {
+                    let i = batch.infos[j]
+                    assert i.depth.to_u64() == j + 1 && i.kind == .Cp && i.score == scores[j]
+                    assert !i.pv.is_empty()
+                }
+            }
+        }
+    }
+}

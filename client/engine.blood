@@ -42,7 +42,10 @@ pub enum Ending {
     Killed
 }
 
-/// Starts engines and closes them. Use a connection only under the layer that started it.
+/// Starts engines and closes them. Live and Replay use the connection's own clock and transport.
+/// Close a real process under Live. Replay lacks the Process service needed to reap it
+/// and closing a real process there traps. Either layer can close a scripted connection.
+/// For mixed scopes with process authority, use [[Connection.close_with_process]].
 pub shareable service Engine {
     fn start(command: Command) -> Connection fails { EngineError }
     /// Sends `quit`, closes stdin and waits up to `grace_ns` for the engine to end. Then
@@ -59,24 +62,43 @@ pub shareable service Engine {
     fn write(mut c: Connection, line: [u8], deadline: Deadline) fails { EngineError }
 }
 
+priv fn connection_now(c: Connection) -> u64 {
+    if c.child.is_empty() { c.tape.now } else { std.sync.wait_clock_ns() }
+}
+
+priv fn connection_receive(mut c: Connection, deadline: Deadline, cancel: Option<view std.tasks.CancelSource>) -> u64 fails { EngineError } {
+    if c.child.is_empty() { return tape_read(mut c.tape, mut c.input, deadline)? }
+    process_read(mut c.child[0], mut c.input, deadline, cancel)?
+}
+
+priv fn connection_write(mut c: Connection, line: [u8], deadline: Deadline) fails { EngineError } {
+    if c.child.is_empty() { tape_send(mut c.tape, line)? } else { process_send(mut c, line, deadline)? }
+}
+
 /// Runs a real process.
 pub layer Engine.Live: Engine needs { std.sys.Process } {
     fn start(command: Command) -> Connection fails { EngineError } { process_start(command)? }
-    fn close(move c: Connection, grace_ns: u64) -> Ending { process_close(move c, grace_ns) }
-    fn now(_c: Connection) -> u64 { std.sync.wait_clock_ns() }
-    fn receive(mut c: Connection, deadline: Deadline, cancel: Option<view std.tasks.CancelSource>) -> u64 fails { EngineError } {
-        process_read(mut c.child[0], mut c.input, deadline, cancel)?
+    fn close(move c: Connection, grace_ns: u64) -> Ending {
+        c.close_with_process(grace_ns)
     }
-    fn write(mut c: Connection, line: [u8], deadline: Deadline) fails { EngineError } { process_send(mut c, line, deadline)? }
+    fn now(c: Connection) -> u64 { connection_now(c) }
+    fn receive(mut c: Connection, deadline: Deadline, cancel: Option<view std.tasks.CancelSource>) -> u64 fails { EngineError } {
+        connection_receive(mut c, deadline, cancel)?
+    }
+    fn write(mut c: Connection, line: [u8], deadline: Deadline) fails { EngineError } {
+        connection_write(mut c, line, deadline)?
+    }
 }
 
 /// Plays `script` from the beginning on every `start`, whatever the command is.
 pub layer Engine.Replay(move script: Script): Engine {
     fn start(command: Command) -> Connection fails { EngineError } { replay_start(script, command) }
     fn close(move c: Connection, grace_ns: u64) -> Ending { replay_close(move c, grace_ns) }
-    fn now(c: Connection) -> u64 { c.tape.now }
-    fn receive(mut c: Connection, deadline: Deadline, _cancel: Option<view std.tasks.CancelSource>) -> u64 fails { EngineError } {
-        tape_read(mut c.tape, mut c.input, deadline)?
+    fn now(c: Connection) -> u64 { connection_now(c) }
+    fn receive(mut c: Connection, deadline: Deadline, cancel: Option<view std.tasks.CancelSource>) -> u64 fails { EngineError } {
+        connection_receive(mut c, deadline, cancel)?
     }
-    fn write(mut c: Connection, line: [u8], _deadline: Deadline) fails { EngineError } { tape_send(mut c.tape, line)? }
+    fn write(mut c: Connection, line: [u8], deadline: Deadline) fails { EngineError } {
+        connection_write(mut c, line, deadline)?
+    }
 }

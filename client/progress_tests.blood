@@ -15,3 +15,14 @@ test "latest variation per rank owns its line beyond the batch" {
     let assert .Some(second) = progress.by_rank.get_view(2)
     assert second.info.depth == 5
 }
+
+test "administrative output cannot erase a scored variation" {
+    let progress = Progress {}
+    let s = uci.Stream {}
+    let b = uci.Batch {}
+    s.feed("info depth 20 score cp 42 pv e2e4\ninfo string Finished searching\ninfo nodes 1000\n", mut b)
+    for i in 0..b.tape.len() { progress.observe(b, i) }
+    let assert .Some(top) = progress.by_rank.get_view(1)
+    assert top.info.score == 42 && top.info.depth == 20
+    assert (std.text.from_utf8_slice(top.info.pv.of(top.line)) ?? "") == "e2e4"
+}

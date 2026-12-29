@@ -204,3 +204,23 @@ test "closing kills an engine that outlives its grace period" {
         }
     }
 }
+
+test "replay skips empty chunks" {
+    provide { Engine.Replay(play([.Output { bytes: "" }, .Output { bytes: "uciok\n" }])) } {
+        let c = Engine.start(Command.new("empty"))?
+        let seen = line_within(mut c, 1)
+        let _ = Engine.close(move c, 0)
+        assert seen == "uciok"
+    }
+}
+
+test "replay never matches an expectation beyond exit" {
+    let script = play([.Wait { ns: MS }, .Expect { line: "uci" }, .Exit { exit: .Code { code: 0 } }, .Expect { line: "go" }])
+    provide { Engine.Replay(move script) } {
+        let c = Engine.start(Command.new("ended"))?
+        let early = send(mut c, "uci")
+        let late = send(mut c, "go")
+        let _ = Engine.close(move c, 0)
+        assert early == "ok" && late == "<EngineError.Closed>"
+    }
+}
