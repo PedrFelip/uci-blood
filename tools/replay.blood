@@ -2,32 +2,35 @@ namespace uci_tools.replay
 
 pub fn render(line: str) -> str {
     if uci.parse_bestmove(line) is .Some(m) {
-        let best = line[m.best.start..m.best.end]
-        if m.ponder is .Some(p) {
-            return "bestmove $best ponder ${line[p.start..p.end]}"
+        let best = line[m.best.start.to_u64()..m.best.end.to_u64()]
+        let p = m.ponder
+        if !p.is_empty() {
+            return "bestmove $best ponder ${line[p.start.to_u64()..p.end.to_u64()]}"
         }
         return "bestmove $best"
     }
     let .Some(h) = uci.parse_info(line) else { return "invalid" }
-    let .Some(score) = h.score else { return "unscored" }
-    if score is .Mate(distance) {
-        if distance < -100000 || distance > 100000 { return "invalid" }
-    }
-    let cp = match score {
-        .Cp(n) => n
-        .Mate(n) => if n > 0 { 100000 - n } else { -100000 - n }
+    let n = h.score.to_i64()
+    let cp = match h.kind {
+        .None => return "unscored"
+        .Cp => n
+        .Mate => {
+            if n < -100000 || n > 100000 { return "invalid" }
+            if n > 0 { 100000 - n } else { -100000 - n }
+        }
     }
     let bound = match h.bound {
         .Exact => "exact"
         .Upper => "upperbound"
         .Lower => "lowerbound"
     }
-    let nodes = h.nodes ?? 0
-    let time = h.time_ms ?? 0
+    let nodes = h.nodes
+    let time = h.time_ms
     let result = "$bound ${h.depth} ${h.multipv} $cp $nodes $time"
-    if h.pv is .Some(p) {
+    let p = h.pv
+    if !p.is_empty() {
         result.push(" ")
-        result.push(line[p.start..p.end])
+        result.push(line[p.start.to_u64()..p.end.to_u64()])
     }
     result
 }

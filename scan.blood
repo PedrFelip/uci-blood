@@ -93,3 +93,26 @@ priv fn int32(b: [u8], t: Token) -> Option<i32> {
     if n > 2147483647 { return .None }
     .Some(n.to_i32())
 }
+
+priv fn packed(s: str) -> u64 {
+    let w: u64 = 0
+    let i = s.len()
+    while i > 0 { i -= 1; w = (w << 8) | s.byte(i).to_u64() }
+    w
+}
+
+@inline(always)
+priv fn matches(b: [u8], t: Token, key: str) -> bool {
+    if t.end - t.start != key.len() { return false }
+    for i in 0..key.len() {
+        if b[t.start+i] != key.byte(i) { return false }
+    }
+    true
+}
+
+priv fn rest(b: [u8], mut s: Scan) -> Range {
+    let start = next_edge(mut s, b)
+    let end = b.len
+    while end > start && b[end-1] <= 32 { end -= 1 }
+    token_range(Token { start: start, end: end })
+}

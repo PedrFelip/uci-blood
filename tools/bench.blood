@@ -12,7 +12,7 @@ pub fn bench_info(mut b: std.perf.Bencher) -> u64 {
     let i: u64 = 0
     while b.step() {
         if uci.parse_info(HEADERS[i % 2]) is .Some(h) {
-            acc = acc.wrapping_add(h.depth + (h.nodes ?? 0))
+            acc = acc.wrapping_add(h.depth.to_u64().wrapping_add(h.nodes))
         }
         i += 1
     }
@@ -24,7 +24,19 @@ pub fn bench_bestmove(mut b: std.perf.Bencher) -> u64 {
     let i: u64 = 0
     while b.step() {
         if uci.parse_bestmove(REPLIES[i % 2]) is .Some(m) {
-            acc = acc.wrapping_add(m.best.end)
+            acc = acc.wrapping_add(m.best.end.to_u64())
+        }
+        i += 1
+    }
+    acc
+}
+
+pub fn bench_v01(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    let i: u64 = 0
+    while b.step() {
+        if uci_tools.v01.parse_info(HEADERS[i % 2]) is .Some(h) {
+            acc = acc.wrapping_add(h.depth.wrapping_add(h.nodes ?? 0))
         }
         i += 1
     }

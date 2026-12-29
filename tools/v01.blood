@@ -1,4 +1,4 @@
-namespace uci
+namespace uci_tools.v01
 
 @derive(Copy)
 pub struct Span {
