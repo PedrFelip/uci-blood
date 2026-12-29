@@ -4,7 +4,7 @@ A parser for the [Universal Chess Interface](https://backscattering.de/chess/uci
 written in [Blood](https://github.com/anomalyco/blood). It parses individual engine lines
 without allocating heap memory.
 
-Version 0.6 reads engine messages in batches, tracks protocol state and
+Version 0.7 reads engine messages in batches, tracks protocol state and
 reads and writes GUI commands.
 The [roadmap](docs/roadmap.md) covers
 the rest of the protocol. Blood is pre-alpha, so this package pins 0.0.26, and
@@ -13,7 +13,7 @@ its API can change before 1.0.
 ## Install
 
 The command below installs the last tagged release. The examples use the
-unreleased 0.6 API. To verify them, run
+unreleased 0.7 API. To verify them, run
 `blood test` in this checkout.
 
 ```sh
@@ -183,3 +183,24 @@ The [session reducer](docs/plans/0.5-session.md) returns a phase and an
 effect for each event. A stop request leaves the search pending until
 `bestmove`, exit or timeout. The caller supplies deadlines. Run
 `blood pkg fetch` before testing to fetch the tools-only model checker.
+
+## Parallel work
+
+Provide `std.tasks.PoolTasks` and an Engine layer. Call
+`pool.run(command, jobs)` with a `uci_client.Pool` and a slice of
+`uci_client.Job { position, go }` values. Each job uses complete UCI lines
+without terminators. Set positive `cpu` and `threads` with threads at most
+cpu. The pool starts at most floor(cpu / threads) concurrent engines and
+sets the Threads option of each engine to `threads`.
+The budget assumes the engine honors that option. It does not enforce an OS
+CPU quota. Each handshake and each search has its own `timeout_ns`.
+`grace_ns` applies separately to stopping a search and closing the engine.
+
+The shared queue holds one index per job. Results retain input order. A
+failed job returns its error and retires that engine. Workers reuse healthy
+engines, so searches can share hash tables. Invalid limits fail the whole
+call, even for an empty queue.
+
+For offline data, `uci_client.parse_transcript(bytes, workers)` needs only
+Tasks. It rejects zero workers, borrows input until the tasks join and
+returns owned batches in input order. A long line stays in one batch.

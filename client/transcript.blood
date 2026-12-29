@@ -1,0 +1,37 @@
+namespace uci_client
+
+@derive(Copy)
+pub struct InvalidTranscriptWorkers {}
+
+@derive(Copy)
+priv struct TranscriptPart { start: u64, end: u64 }
+
+/// Parse complete lines into ordered batches, borrowing the input until all
+/// tasks finish. Workers is a positive upper bound, not a target batch count.
+pub fn parse_transcript(input: [u8], workers: u64) -> Vec<uci.Batch>
+    needs { std.tasks.Tasks } fails { InvalidTranscriptWorkers } {
+    if workers == 0 { fail InvalidTranscriptWorkers {} }
+    if input.len == 0 { return [] }
+    let count = std.num.min(workers, std.tasks.Tasks.width())
+    let stride = 1 + (input.len - 1) / count
+    let parts: Vec<TranscriptPart> = []
+    let start: u64 = 0
+    while start < input.len {
+        let end = start + std.num.min(stride, input.len - start)
+        while end < input.len && input[end - 1] != 10 && input[end - 1] != 13 {
+            end += 1
+        }
+        if end < input.len && input[end - 1] == 13 && input[end] == 10 {
+            end += 1
+        }
+        parts.push(TranscriptPart { start: start, end: end })
+        start = end
+    }
+    std.tasks.par_map(parts) { part =>
+        let stream = uci.Stream {}
+        let batch = uci.Batch {}
+        stream.feed(input[part.start..part.end], mut batch)
+        stream.finish(mut batch)
+        batch
+    }
+}

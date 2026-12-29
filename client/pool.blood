@@ -1,0 +1,68 @@
+namespace uci_client
+
+/// One search. Both commands include their verb and omit the line ending.
+pub struct Job { pub position: str, pub go: str }
+
+/// CPU budget and deadlines for a batch of independent searches.
+@derive(Copy)
+pub struct Pool {
+    pub cpu: u32
+    pub threads: u32
+    pub timeout_ns: u64
+    pub grace_ns: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum PoolError { InvalidLimits }
+
+/// Maximum simultaneous engines. Even an empty batch validates its limits.
+pub fn Pool.capacity(p: Pool, count: u64) -> u64 fails { PoolError } {
+    if p.threads == 0 || p.cpu < p.threads { fail .InvalidLimits }
+    std.num.min(count, (p.cpu / p.threads).to_u64())
+}
+
+priv struct Answer { index: u64, result: Result<SearchResult, EngineError> }
+
+priv fn worker(p: Pool, cmd: Command, jobs: [Job], queue: std.sync.Channel<u64>) -> Vec<Answer> needs { Engine } {
+    let done: Vec<Answer> = []
+    while queue.try_recv() is .Ok(first) {
+        let c = Engine.start(cmd) catch { e => {
+            done.push(Answer { index: first, result: .Err(e) })
+            continue
+        } }
+        let i = first
+        try {
+            handshake(mut c, p.threads, p.timeout_ns)?
+            loop {
+                let r = search(mut c, jobs[i].position, jobs[i].go, p.timeout_ns, p.grace_ns, .None)?
+                done.push(Answer { index: i, result: .Ok(move r) })
+                let .Ok(next_index) = queue.try_recv() else { break }
+                i = next_index
+            }
+        } catch { e => done.push(Answer { index: i, result: .Err(e) }) }
+        let _ = Engine.close(move c, p.grace_ns)
+    }
+    done
+}
+
+/// Returns one result per job in input order. A failed job retires its engine.
+/// Workers join and all processes are reaped before this returns.
+pub fn Pool.run(p: Pool, cmd: Command, jobs: [Job]) -> Vec<Result<SearchResult, EngineError>> needs { Engine, std.tasks.Tasks } fails { PoolError } {
+    let n = p.capacity(jobs.len())?
+    if n == 0 { return [] }
+    let queue = std.sync.Channel.new<u64>(jobs.len())
+    let out: Vec<Result<SearchResult, EngineError>> = []
+    for i in 0..jobs.len() {
+        let _ = queue.try_send(i)
+        out.push(.Err(.Cancelled))
+    }
+    std.sync.Channel.close(queue)
+    let chunks = std.tasks.for_n_bounded(n, n) { _ => worker(p, cmd, jobs, queue) }
+    std.sync.Channel.release(move queue)
+    for chunk in move chunks {
+        for a in move chunk {
+            out[a.index] = move a.result
+        }
+    }
+    out
+}
