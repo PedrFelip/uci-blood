@@ -4,7 +4,8 @@ A parser for the [Universal Chess Interface](https://backscattering.de/chess/uci
 written in [Blood](https://github.com/anomalyco/blood). It reads engine output
 without allocating heap memory.
 
-Version 0.4 reads engine messages and reads and writes GUI commands.
+Version 0.5 reads engine messages in batches, tracks protocol state and
+reads and writes GUI commands.
 The [roadmap](docs/roadmap.md) covers
 the rest of the protocol. Blood is pre-alpha, so this package pins 0.0.26, and
 its API can change before 1.0.
@@ -12,7 +13,7 @@ its API can change before 1.0.
 ## Install
 
 The command below installs the last tagged release. The examples use the
-unreleased 0.4 API. To verify them, run
+unreleased 0.5 API. To verify them, run
 `blood test` in this checkout.
 
 ```sh
@@ -138,3 +139,14 @@ Results vary between runs, so review the fixtures and update the expected output
 ## License
 
 [MIT](LICENSE)
+
+## Streams and sessions
+
+Feed arbitrary byte chunks into a [reusable batch](docs/plans/0.5-stream.md).
+Ranges are relative to individual lines. Keep the batch until you have
+consumed the messages and their text. Call `finish` once at end of input.
+
+The [session reducer](docs/plans/0.5-session.md) returns a phase and an
+effect for each event. A stop request leaves the search pending until
+`bestmove`, exit or timeout. The caller supplies deadlines. Run
+`blood pkg fetch` before testing to fetch the tools-only model checker.

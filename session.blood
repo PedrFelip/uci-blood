@@ -1,0 +1,34 @@
+namespace uci.session
+
+@derive(Copy, Eq, Hash)
+pub enum Phase { Starting, Syncing, Idle, Searching, Stopping, Dead }
+
+@derive(Copy, Eq)
+pub enum Event { UciOk, ReadyOk, Go, Stop, BestMove, Exit, Deadline }
+
+/// The caller owns command and reply payloads. ReportError ends the session
+/// and fails the pending search, if any.
+@derive(Copy, Eq)
+pub enum Effect { Ignore, SendUci, SendIsReady, SendGo, SendStop, ReportBestMove, ReportError }
+
+@derive(Copy, Eq)
+pub struct Transition { pub phase: Phase, pub effect: Effect }
+
+/// Call once per fresh engine.
+pub fn start() -> Transition {
+    .{ phase: .Starting, effect: .SendUci }
+}
+
+/// Feed events in order. A stop request leaves the current search outstanding.
+pub fn step(phase: Phase, event: Event) -> Transition {
+    if phase == .Dead { return .{ phase, effect: .Ignore } }
+    match event {
+        .Exit | .Deadline => .{ phase: .Dead, effect: .ReportError },
+        .UciOk if phase == .Starting => .{ phase: .Syncing, effect: .SendIsReady },
+        .ReadyOk if phase == .Syncing => .{ phase: .Idle, effect: .Ignore },
+        .Go if phase == .Idle => .{ phase: .Searching, effect: .SendGo },
+        .Stop if phase == .Searching => .{ phase: .Stopping, effect: .SendStop },
+        .BestMove if phase == .Searching || phase == .Stopping => .{ phase: .Idle, effect: .ReportBestMove },
+        _ => .{ phase, effect: .Ignore },
+    }
+}

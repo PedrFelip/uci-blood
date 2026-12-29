@@ -1,0 +1,37 @@
+namespace uci.session
+
+test "handshake and cancellation keep the old search until bestmove" {
+    let s = start()
+    assert s.effect == .SendUci
+    assert step(s.phase, .ReadyOk).phase == .Starting
+    s = step(s.phase, .UciOk)
+    assert s.effect == .SendIsReady
+    assert step(s.phase, .Go).effect == .Ignore
+    s = step(s.phase, .ReadyOk)
+    assert s.phase == .Idle
+    assert step(s.phase, .BestMove).effect == .Ignore
+    s = step(s.phase, .Go)
+    assert s.effect == .SendGo
+    assert step(s.phase, .Go).effect == .Ignore
+    s = step(s.phase, .Stop)
+    assert s.effect == .SendStop
+    assert step(s.phase, .Stop).effect == .Ignore
+    assert step(s.phase, .Go).phase == .Stopping
+    s = step(s.phase, .BestMove)
+    assert s.effect == .ReportBestMove
+    s = step(s.phase, .Go)
+    assert step(s.phase, .BestMove).effect == .ReportBestMove
+}
+
+test "engine loss settles once and prevents reuse" {
+    for event in [Event.Exit, Event.Deadline] {
+        for phase in [Phase.Searching, Phase.Stopping] {
+            let s = step(phase, event)
+            assert s.phase == .Dead
+            assert s.effect == .ReportError
+            assert step(s.phase, event).effect == .Ignore
+            assert step(s.phase, .BestMove).effect == .Ignore
+            assert step(s.phase, .Go).effect == .Ignore
+        }
+    }
+}
