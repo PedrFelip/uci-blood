@@ -1,0 +1,32 @@
+
+  Wukong JS - UCI mode - v1.5a
+
+
+id name WukongJS 1.5a
+id author Code Monkey King
+option name Hash type spin default 16 min 4 max 128
+uciok
+readyok
+   8 ♜ ♞ ♝ ♛ ♚ ♝ ♞ ♜
+   7 ♟ ♟ ♟ ♟ . ♟ ♟ ♟
+   6 . . . . . . . .
+   5 . . . . ♟ . . .
+   4 . . . . ♙ . . .
+   3 . . . . . . . .
+   2 ♙ ♙ ♙ ♙ . ♙ ♙ ♙
+   1 ♖ ♘ ♗ ♕ ♔ ♗ ♘ ♖
+     a b c d e f g h
+
+     Side:     white
+     Castling:  KQkq
+     Ep:          e6
+
+     Key: 1764985181
+ 50 rule:          0
+   moves:          2
+
+time: -1 inc 0 start 1798579860282 stop 0 depth 3 timeset 0
+info score cp 10 depth 1 nodes 72 time 2 pv b1c3
+info score cp -38 depth 2 nodes 766 time 6 pv b1c3 b8c6
+info score cp 2 depth 3 nodes 3711 time 14 pv b1c3 b8c6 g1e2
+bestmove b1c3
