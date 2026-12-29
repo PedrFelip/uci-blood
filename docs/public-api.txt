@@ -31,6 +31,7 @@ pub fn uci.session.start() -> Transition
 pub fn uci.session.step(phase: Phase, event: Event) -> Transition
 pub fn uci.write_command(mut out: std.bytes.Bytes, c: Command) fails { InvalidCommand }
 pub fn uci_client.Command.new(program: str) -> Command
+pub fn uci_client.Connection.close_with_process(move c: Connection, grace_ns: u64) -> Ending needs { std.sys.Process }
 pub fn uci_client.Connection.deadline_after(c: Connection, ns: u64) -> Deadline needs { Engine }
 pub fn uci_client.Connection.pid(c: Connection) -> u32
 pub fn uci_client.Connection.read_line(mut c: Connection, mut line: std.bytes.Bytes, deadline: Deadline, cancel: Option<view std.tasks.CancelSource>) needs { Engine } fails { EngineError }
