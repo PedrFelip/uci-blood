@@ -92,8 +92,8 @@ pub struct Info {
 }
 ```
 
-Methods such as `info.nodes_seen()` read the bitset, so callers can still tell a
-missing field from a zero. A value too large for its field counts as malformed.
+`info.has(.Nodes)` reads the bitset, so callers can still tell a missing field from
+a zero. A value too large for its field counts as malformed.
 
 **Hot and cold data split.** Rare or variable-length data (`string`, `refutation`,
 `currline`, option choices) stays out of `Info` and is stored as ranges.
