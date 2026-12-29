@@ -63,6 +63,23 @@ priv fn word(b: [u8], t: Token) -> u64 {
 priv fn digits(b: [u8], start: u64, end: u64) -> Option<u64> {
     if start == end { return .None }
     let i = start
+    // Up to 19 digits always fit. Keep overflow checks off this path.
+    if end - i <= 19 {
+        let value: u64 = 0
+        while i < end {
+            let d = b[i].wrapping_sub(48)
+            if d > 9 { return .None }
+            value = value.wrapping_mul(10).wrapping_add(d.to_u64())
+            i += 1
+        }
+        return .Some(value)
+    }
+    return long_digits(b, start, end)
+}
+
+@inline(never)
+priv fn long_digits(b: [u8], start: u64, end: u64) -> Option<u64> {
+    let i = start
     if end - i > 19 {
         while i < end && b[i] == 48 { i += 1 }
         if end - i > 20 { return .None }

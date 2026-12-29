@@ -86,3 +86,18 @@ test "values too large for their field" {
     assert h.seen == 0
     assert checked_info("info depth 65536").is_none()
 }
+
+test "repeated optional fields keep the last complete value" {
+    let assert .Some(h) = checked_info("info nodes 4 nodes 0 nodes bad wdl 1 2 3 wdl 4 5 depth 9")
+    assert h.has(.Nodes) && h.nodes == 0 && h.depth == 9
+    assert h.has(.Wdl) && h.wdl[0] == 1 && h.wdl[1] == 2 && h.wdl[2] == 3
+}
+
+test "all controls separate tokens even before invalid UTF8" {
+    let b = std.bytes.of_str("info")
+    for c in 0..33 { b.push(c.to_u8()) }
+    b.push_bytes("score cp 7 pv ")
+    b.push(255)
+    let assert .Some(h) = checked_info(b)
+    assert h.kind == .Cp && h.score == 7 && h.pv.of(b)[0] == 255
+}

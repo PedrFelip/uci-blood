@@ -12,7 +12,7 @@ pub fn bench_info(mut b: std.perf.Bencher) -> u64 {
     let i: u64 = 0
     while b.step() {
         if uci.parse_info(HEADERS[i % 2]) is .Some(h) {
-            acc = acc.wrapping_add(h.depth.to_u64().wrapping_add(h.nodes))
+            acc = acc.wrapping_add(uci_tools.speed.checksum(h))
         }
         i += 1
     }
@@ -24,19 +24,25 @@ pub fn bench_bestmove(mut b: std.perf.Bencher) -> u64 {
     let i: u64 = 0
     while b.step() {
         if uci.parse_bestmove(REPLIES[i % 2]) is .Some(m) {
-            acc = acc.wrapping_add(m.best.end.to_u64())
+            acc = acc.wrapping_add(range_sum(m.best) + range_sum(m.ponder))
         }
         i += 1
     }
     acc
 }
 
-pub fn bench_v01(mut b: std.perf.Bencher) -> u64 {
+priv fn range_sum(r: uci.Range) -> u64 { r.start.to_u64() * 3 + r.end.to_u64() }
+
+pub fn bench_info_extra(mut b: std.perf.Bencher) -> u64 {
+    let lines = ["info currmove e2e4 currmovenumber 3 cpuload 950 string NNUE evaluation",
+                 "info refutation d1h5 g6h5 currline 2 e2e4 e7e5"]
     let acc: u64 = 0
     let i: u64 = 0
     while b.step() {
-        if uci_tools.v01.parse_info(HEADERS[i % 2]) is .Some(h) {
-            acc = acc.wrapping_add(h.depth.wrapping_add(h.nodes ?? 0))
+        if uci.parse_info_extra(lines[i % 2]) is .Some(h) {
+            acc = acc.wrapping_add(range_sum(h.currmove) + range_sum(h.refutation) +
+                range_sum(h.currline) + range_sum(h.text) + h.currmovenumber.to_u64() +
+                h.cpuload.to_u64() + h.currline_cpu.to_u64())
         }
         i += 1
     }

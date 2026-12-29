@@ -54,3 +54,12 @@ test "legacy signs" {
     assert parse_info("info depth +1").is_some()
     assert parse_info("info score cp +1").is_some()
 }
+
+test "long decimals keep leading zeros and reject overflow" {
+    let padded = "+00000000000000000000000018446744073709551615"
+    assert uint(padded, whole(padded)) == .Some(std.u64.MAX)
+    let zero = "000000000000000000000000000"
+    assert uint(zero, whole(zero)) == .Some(0)
+    let large = "000018446744073709551616"
+    assert uint(large, whole(large)).is_none()
+}

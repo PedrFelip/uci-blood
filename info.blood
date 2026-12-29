@@ -78,13 +78,22 @@ pub fn parse_info(line: [u8]) -> Option<Info> {
         let len = t.end - t.start
         if len == 0 { break }
         let w = word(line, t)
-        if len == 2 && w == PV {
+        // Short words are zero padded and token bytes are nonzero. Only
+        // words longer than eight bytes can collide with an exact key.
+        if len > 8 {
+            if len == 10 && (w == LOWERBOU || w == UPPERBOU) && line[t.start+8] == 110 && line[t.start+9] == 100 {
+                if h.kind == .None || h.bound != .Exact { return .None }
+                if w == LOWERBOU { h.bound = .Lower } else { h.bound = .Upper }
+            }
+            continue
+        }
+        if w == PV {
             h.pv = rest(line, mut s)
             if !h.pv.is_empty() { h.seen |= bit(.Pv) }
             break
         }
-        if len == 6 && w == STRING { break }
-        if len == 5 && w == SCORE {
+        if w == STRING { break }
+        if w == SCORE {
             if h.kind != .None { return .None }
             let k = next_token(mut s, line)
             let key = word(line, k)
@@ -95,23 +104,18 @@ pub fn parse_info(line: [u8]) -> Option<Info> {
             h.score = n
             continue
         }
-        if len == 10 && (w == LOWERBOU || w == UPPERBOU) && line[t.start+8] == 110 && line[t.start+9] == 100 {
-            if h.kind == .None || h.bound != .Exact { return .None }
-            if w == LOWERBOU { h.bound = .Lower } else { h.bound = .Upper }
-            continue
-        }
         let saved = s
-        if len == 3 && w == WDL {
+        if w == WDL {
             if read_wdl(line, mut s) is .Some(values) {
                 h.wdl = values
                 h.seen |= bit(.Wdl)
             } else { s = saved }
             continue
         }
-        let required = (len == 5 && w == DEPTH) || (len == 7 && w == MULTIPV)
-        let small = len == 8 && (w == SELDEPTH || w == HASHFULL)
-        let large = (len == 5 && w == NODES) || (len == 3 && w == NPS) || (len == 6 && w == TBHITS)
-        if !required && !small && !large && !(len == 4 && w == TIME) { continue }
+        let required = w == DEPTH || w == MULTIPV
+        let small = w == SELDEPTH || w == HASHFULL
+        let large = w == NODES || w == NPS || w == TBHITS
+        if !required && !small && !large && w != TIME { continue }
         let .Some(n) = uint(line, next_token(mut s, line)) else {
             if required { return .None }
             s = saved
