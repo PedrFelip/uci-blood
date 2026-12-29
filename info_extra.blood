@@ -1,0 +1,71 @@
+namespace uci
+
+@derive(Copy) pub struct InfoExtra {
+    pub currmove: Range = .{}
+    pub currmovenumber: u32 = 0
+    pub cpuload: u16 = 0        // per mille
+    pub currline_cpu: u16 = 0   // 0 when the engine left it out
+    pub currline: Range = .{}
+    pub refutation: Range = .{}
+    pub text: Range = .{}       // after `string`
+}
+
+priv fn moves(b: [u8], mut s: Scan) -> Range {
+    let r = Range {}
+    while true {
+        let saved = s
+        let t = next_token(mut s, b)
+        if !coordinate(b, t) {
+            s = saved
+            break
+        }
+        if r.is_empty() { r.start = t.start.to_u32() }
+        r.end = t.end.to_u32()
+    }
+    r
+}
+
+pub fn parse_info_extra(line: [u8]) -> Option<InfoExtra> {
+    if line.len > 4294967295 { return .None }
+    let s = open_scan(line)
+    if !matches(line, next_token(mut s, line), "info") { return .None }
+    let h = InfoExtra {}
+    while true {
+        let k = next_token(mut s, line)
+        if k.start == line.len || matches(line, k, "pv") { break }
+        if matches(line, k, "string") {
+            h.text = rest(line, mut s)
+            break
+        }
+        let saved = s
+        if matches(line, k, "currmove") {
+            let t = next_token(mut s, line)
+            if coordinate(line, t) { h.currmove = token_range(t); continue }
+        } else if matches(line, k, "currmovenumber") {
+            if uint(line, next_token(mut s, line)) is .Some(n) {
+                if n <= 4294967295 { h.currmovenumber = n.to_u32(); continue }
+            }
+        } else if matches(line, k, "cpuload") {
+            if uint(line, next_token(mut s, line)) is .Some(n) {
+                if n <= 65535 { h.cpuload = n.to_u16(); continue }
+            }
+        } else if matches(line, k, "refutation") {
+            let r = moves(line, mut s)
+            if !r.is_empty() { h.refutation = r; continue }
+        } else if matches(line, k, "currline") {
+            let cpu: u16 = 0
+            if uint(line, next_token(mut s, line)) is .Some(n) {
+                if n > 65535 { s = saved; continue }
+                cpu = n.to_u16()
+            } else { s = saved }
+            let r = moves(line, mut s)
+            if !r.is_empty() {
+                h.currline = r
+                h.currline_cpu = cpu
+                continue
+            }
+        }
+        s = saved
+    }
+    .Some(h)
+}

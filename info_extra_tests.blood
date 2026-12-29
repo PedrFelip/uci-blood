@@ -1,0 +1,50 @@
+namespace uci
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn checked_extra(b: [u8]) -> Option<InfoExtra> { parse_info_extra(b) }
+
+priv fn excerpt(s: str, r: Range) -> str { s[r.start.to_u64()..r.end.to_u64()].clone() }
+
+test "current move and refutation" {
+    let line = "info depth 20 currmove e2e4 currmovenumber 3"
+    let assert .Some(a) = checked_extra(line)
+    assert excerpt(line, a.currmove) == "e2e4" && a.currmovenumber == 3
+    let ref = "info refutation d1h5 g6h5 depth 4"
+    let assert .Some(b) = checked_extra(ref)
+    assert excerpt(ref, b.refutation) == "d1h5 g6h5"
+}
+
+test "current line with optional CPU" {
+    for cpu in ["2 ", ""] {
+        let line = "info currline ${cpu}e2e4 e7e5 cpuload 9"
+        let assert .Some(h) = checked_extra(line)
+        assert excerpt(line, h.currline) == "e2e4 e7e5"
+        assert (h.currline_cpu == 2 && cpu == "2 ") || (h.currline_cpu == 0 && cpu == "")
+        assert h.cpuload == 9
+    }
+}
+
+test "opaque text and malformed values" {
+    let line = "info cpuload 950 string NNUE  evaluation  "
+    let assert .Some(a) = checked_extra(line)
+    assert a.cpuload == 950 && excerpt(line, a.text) == "NNUE  evaluation"
+    let text = "info string currmove e2e4"
+    let assert .Some(b) = checked_extra(text)
+    assert b.currmove.is_empty() && excerpt(text, b.text) == "currmove e2e4"
+    let assert .Some(c) = checked_extra("info currmove currmovenumber cpuload 42 pv string ignored")
+    assert c.currmove.is_empty() && c.currmovenumber == 0 && c.cpuload == 42 && c.text.is_empty()
+    assert checked_extra("information").is_none()
+}
+
+test "arbitrary extra bytes" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    for prefix in ["", "info ", "info currline ", "info refutation "] {
+        let b = std.bytes.of_str(prefix)
+        for _ in 0..t.pick(200) { b.push(t.draw<u8>()) }
+        let result = checked_extra(b)
+        assert prefix.is_empty() || result.is_some()
+        if result is .Some(h) {
+            assert h.currline.of(b).len <= b.len() && h.refutation.of(b).len <= b.len()
+        }
+    }
+}
