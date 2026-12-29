@@ -52,3 +52,12 @@ test "captured numeric fields match tokens" {
         assert count == 68
     }
 }
+
+test "README example" {
+    let line = "info depth 24 score cp -37 pv e2e4 e7e5"
+    let assert .Some(info) = uci.parse_info(line)
+    assert info.depth == 24 && info.kind == .Cp && info.score == -37
+    assert info.has(.Pv)
+    let moves = info.pv.of(line)
+    assert (std.text.from_utf8_slice(moves) ?? "") == "e2e4 e7e5"
+}

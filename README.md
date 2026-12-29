@@ -4,52 +4,61 @@ A parser for the [Universal Chess Interface](https://backscattering.de/chess/uci
 written in [Blood](https://github.com/anomalyco/blood). It reads engine output
 without allocating heap memory.
 
-Version 0.1 reads `info` and `bestmove`. The [roadmap](docs/roadmap.md) covers
+Version 0.2 reads `info` and `bestmove`. The [roadmap](docs/roadmap.md) covers
 the rest of the protocol. Blood is pre-alpha, so this package pins 0.0.26, and
 its API can change before 1.0.
 
 ## Install
 
 ```sh
-blood pkg add github:PedrFelip/uci-blood@v0.1.0 --name uci
+blood pkg add github:PedrFelip/uci-blood@v0.2.0 --name uci
 ```
 
 ## Use
 
-Pass one complete line. Both functions return an option.
+Pass a complete line as `[u8]`. A `str` also works. This example runs in a Blood test.
 
 ```blood
 let line = "info depth 24 score cp -37 pv e2e4 e7e5"
-if uci.parse_info(line) is .Some(info) {
-    // info.depth == 24, info.score is .Some(.Cp(-37))
-    if info.pv is .Some(pv) {
-        let moves = line[pv.start..pv.end] // "e2e4 e7e5"
-    }
-}
+let assert .Some(info) = uci.parse_info(line)
+assert info.depth == 24 && info.kind == .Cp && info.score == -37
+assert info.has(.Pv)
+let moves = info.pv.of(line)
+assert (std.text.from_utf8_slice(moves) ?? "") == "e2e4 e7e5"
 ```
 
-The PV, best move and ponder move are byte ranges into your line, with an
-exclusive end, so keep the line while you use them.
+Ranges borrow no storage. Keep the original line and call `range.of(line)` to
+read bytes between its start and exclusive end.
 
 ## Behavior
 
-`parse_info`
+All parsers accept non-UTF-8 bytes, split on bytes 0 through 32, and reject
+lines longer than 4,294,967,295 bytes. See the [migration notes](CHANGELOG.md).
 
-- Reads depth, MultiPV rank, score, bound, nodes, time and PV. Depth defaults
-  to 0 and rank to 1.
-- Skips every other field, including `seldepth`, `nps`, `hashfull`, `tbhits`
-  and `wdl`. Version 0.2 adds these.
-- Returns `.None` for an invalid depth, rank or score, a second score, or a
-  bound with no score before it.
-- Ignores malformed `nodes` and `time` values and keeps the rest of the line.
-- Stops at `string`. Everything after `pv` is returned as is.
+`parse_info` returns a 64-byte record.
+
+- Depth defaults to 0 and MultiPV rank to 1. Use `has(.Depth)`, `has(.Multipv)`
+  and the other field flags to distinguish defaults from reported values.
+- A score has a signed value, a kind (`.None`, `.Cp` or `.Mate`) and a bound.
+  Invalid depth, rank or score, rank zero, repeated scores or bounds, and
+  bounds before a score reject the line.
+- Optional fields include seldepth, nodes, nps, hashfull, tbhits, time and
+  the win/draw/loss triple. Malformed values leave the next keyword available.
+  Repeated fields keep their last valid value.
+- Unknown words are skipped. `string` ends parsing. `pv` captures the trimmed
+  remainder, preserving internal spacing. An empty PV is absent.
+
+`parse_info_extra` scans independently for currmove, currmovenumber, cpuload,
+refutation, currline with optional CPU number, and text after `string`.
+Missing values use zero or empty ranges. Move lists stop at the first
+non-coordinate token. A PV ends this scan too.
 
 `parse_bestmove`
 
 - Accepts coordinate moves, `0000` and `(none)`.
 - Keeps a valid best move when the ponder move is malformed.
 
-Neither function checks whether moves are legal.
+No parser checks whether moves are legal.
 
 ## Develop
 
@@ -58,7 +67,9 @@ blood check
 blood lint
 blood test
 blood test --seeds 256 # property tests only
-blood bench
+blood bench --hw --json | python3 tools/check_bench.py
+tools/compare.sh # local Strobe control and comparison, outside CI
+taskset -c 2 target/speed # alternating corpus timing after compare.sh
 ```
 
 `fixtures/*.uci` holds four Stockfish 19 searches and two handwritten files of

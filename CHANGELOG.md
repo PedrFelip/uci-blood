@@ -1,0 +1,24 @@
+# Changelog
+
+## 0.2.0
+
+- All parsers take bytes (`[u8]`). Strings still work. Invalid UTF-8 is accepted.
+  Every byte from 0 through 32 separates words, adding 0–8 and 14–31 to the
+  previous whitespace set. This also affects trimming, moves and ponder tails.
+- `Range` replaces `Span`. Its start and exclusive end are u32 offsets, so lines
+  over 4,294,967,295 bytes are rejected. Use `.of(line)` and `.is_empty()`.
+  PV and ponder now use empty ranges instead of absent options.
+- `Info` is a 64-byte Copy record with SoA support. `ScoreKind` and an i32
+  replace `Option<Score>` with its i64 payload. The accepted score interval is
+  unchanged. `Bound` retains Exact, Lower and Upper.
+- `Info.has(Field)` reads presence flags, including explicit zeroes and default
+  depth and rank. Nodes and time are plain integers instead of options.
+  Depth and rank above 65,535 now reject the line (previously up to 4,294,967,295).
+  Time above 4,294,967,295 ms is ignored. Nodes still accept the full u64 range.
+- The main parser also reads seldepth and hashfull (u16), nps and tbhits (u64),
+  and all three WDL values (u16 each). Malformed optional fields preserve the
+  last valid value and leave following keywords available.
+- `parse_info_extra` exposes currmove, currmovenumber, cpuload, currline and its
+  CPU number, refutation and string text without enlarging `Info`.
+- Leading plus signs remain valid. Differential tests found no other differences
+  in shared fields. Reviewed replay output is unchanged.

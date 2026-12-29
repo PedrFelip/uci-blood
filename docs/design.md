@@ -58,6 +58,9 @@ repeat these on another version before relying on small differences.
 | Question | Result | Decision |
 |---|---|---|
 | `str` or bytes? | 250 → 173 ns | Take `[u8]`. A `str` still works at the call site |
+| Final 0.1 → 0.2, median ns/line | 246.20 → 152.37, 247.33 → 153.20, 245.98 → 152.47 | All three runs below 160 ns |
+| Final 0.2, best ns/line | 150.05, 150.80, 150.42 | Full checksums, including WDL and bounds |
+| Strobe 0.44.0, cpu.work | −37.84% (95.16% CI −38.01% to −37.68%) | Better, A/A same (+0.05%, CI −0.23% to +0.25%) |
 | Scalar or SIMD scan? | 173 → 124 ns, or 142 ns reading all fields | 32-byte whitespace mask |
 | Guess the field order? | 142 → 139 ns | No, too little for the extra code |
 | Record size | 104 → 64 bytes, with more fields | One cache line |
@@ -66,9 +69,14 @@ repeat these on another version before relying on small differences.
 | Send messages across threads one by one or in 32s? | 268 or 7.5 ns each | Batches only |
 | Parse a large transcript on 1, 6 or 12 threads? | 147, 26 or 22 ns | Split by chunk, from 0.7 |
 
+Final measurements used the same CPU, Blood and Clang versions as the prototype.
+Each run alternated 60 rounds of 500 passes per parser on CPU 2. Strobe used
+20 pairs per experiment and 20,000 passes per process over the same 68 lines.
+The three parser benchmarks recorded no allocations or buffer copies.
+
 ### What changes in the code
 
-**`Info` becomes plain data.** Today it has five `Option` fields that each carry a
+**`Info` becomes plain data.** Version 0.1 had five `Option` fields that each carry a
 tag and padding. The new record holds integers and one `seen` bitset, with the
 largest fields first:
 
@@ -80,7 +88,7 @@ pub struct Info {
     pub tbhits: u64 = 0
     pub score: i32 = 0     // centipawns or mate distance, see `kind`
     pub time_ms: u32 = 0
-    pub pv: Range = .{}    // two u32 offsets into the batch text
+    pub pv: Range = .{}    // two u32 offsets into the input line
     pub depth: u16 = 0
     pub seldepth: u16 = 0
     pub multipv: u16 = 1
