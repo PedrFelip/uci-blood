@@ -4,23 +4,39 @@ namespace uci_client
 pub struct Variation { pub info: uci.Info, pub line: std.bytes.Bytes }
 
 /// Keep one snapshot per reported MultiPV rank for a single search.
-pub struct Progress { pub by_rank: Map<u16, Variation> = Map.new() }
+/// Rows stay in the order their ranks were first reported.
+pub struct Progress { pub variations: Vec<Variation> = [] }
 
 pub fn Progress.observe(mut p: Progress, batch: uci.Batch, index: u64) {
     let .Some(.Info(info)) = batch.message(index) else { return }
     record(mut p, info, batch.line(index))
 }
 
+/// The snapshot for a MultiPV rank, counted from 1.
+pub fn Progress.rank(p: Progress, rank: u16) -> Option<view Variation> {
+    p.variations.get_view(slot(p.variations, rank))
+}
+
+// Engines report ranks in order from 1, so the first guess almost always hits.
+// Ranks are untrusted: append them instead of sizing the table by rank.
+priv fn slot(rows: [Variation], rank: u16) -> u64 {
+    let guess = rank.to_u64().wrapping_sub(1)
+    if guess < rows.len && rows[guess].info.multipv == rank { return guess }
+    for i in 0..rows.len {
+        if rows[i].info.multipv == rank { return i }
+    }
+    rows.len
+}
+
 priv fn record(mut p: Progress, info: uci.Info, bytes: [u8]) {
+    let i = slot(p.variations, info.multipv)
+    let known = i < p.variations.len()
     // Keep coherent snapshots. Never merge ranges from different lines.
     if info.kind == .None && info.pv.is_empty() {
-        if !info.has(.Depth) || p.by_rank.contains(info.multipv) { return }
+        if !info.has(.Depth) || known { return }
     }
-    let line = std.bytes.Bytes.new()
-    if p.by_rank.remove(info.multipv) is .Some(old) {
-        line = old.line
-        line.clear()
-    }
-    line.push_bytes(bytes)
-    p.by_rank.insert(info.multipv, Variation { info: info, line: line })
+    if known { p.variations[i].info = info }
+    else { p.variations.push(Variation { info: info, line: std.bytes.Bytes.new() }) }
+    p.variations[i].line.clear()
+    p.variations[i].line.push_bytes(bytes)
 }

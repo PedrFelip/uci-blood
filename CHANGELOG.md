@@ -8,6 +8,8 @@
   connections with buffered data after a terminal reply.
 - Replay skips empty chunks and never matches commands after exit.
 - Added explicit process-aware close for mixed engine scopes.
+- **Breaking:** `Progress.by_rank` is now `Progress.variations`, a flat `Vec` in
+  first-reported order. Replace `by_rank.get_view(n)` with `rank(n)`.
 
 ## 0.7.0 (unreleased)
 

@@ -40,6 +40,7 @@ pub fn uci_client.Connection.send_line(mut c: Connection, line: [u8], deadline: 
 pub fn uci_client.Pool.capacity(p: Pool, count: u64) -> u64 fails { PoolError }
 pub fn uci_client.Pool.run(p: Pool, cmd: Command, jobs: [Job]) -> Vec<Result<SearchResult, EngineError>> needs { Engine, std.tasks.Tasks } fails { PoolError }
 pub fn uci_client.Progress.observe(mut p: Progress, batch: uci.Batch, index: u64)
+pub fn uci_client.Progress.rank(p: Progress, rank: u16) -> Option<view Variation>
 pub fn uci_client.handshake(mut c: Connection, threads: u32, timeout_ns: u64) needs { Engine } fails { EngineError }
 pub fn uci_client.parse_transcript(input: [u8], workers: u64) -> Vec<uci.Batch> needs { std.tasks.Tasks } fails { InvalidTranscriptWorkers }
 pub fn uci_client.search(mut c: Connection, position: [u8], go: [u8], timeout_ns: u64, grace_ns: u64, cancel: Option<view std.tasks.CancelSource>) -> SearchResult needs { Engine } fails { EngineError }

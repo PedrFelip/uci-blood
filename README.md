@@ -155,7 +155,8 @@ bash tools/check_api.sh
 blood lint
 blood test
 blood test --seeds 256 # property tests only
-blood bench --hw --json | python3 tools/check_bench.py
+blood bench tools --hw --json | python3 tools/check_bench.py
+blood bench bench --hw --json | python3 tools/check_bench.py bench/baseline.json
 tools/compare.sh # local Strobe control and comparison, outside CI
 taskset -c 2 target/speed # alternating corpus timing after compare.sh
 ```

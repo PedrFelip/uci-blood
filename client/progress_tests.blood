@@ -8,11 +8,11 @@ test "latest variation per rank owns its line beyond the batch" {
     for i in 0..b.tape.len() { progress.observe(b, i) }
     b.clear()
     s.feed("info depth 10 pv g1f3\n", mut b)
-    assert progress.by_rank.len() == 2
-    let assert .Some(top) = progress.by_rank.get_view(1)
+    assert progress.variations.len() == 2
+    let assert .Some(top) = progress.rank(1)
     assert top.info.depth == 6
     assert (std.text.from_utf8_slice(top.info.pv.of(top.line)) ?? "") == "c2c4"
-    let assert .Some(second) = progress.by_rank.get_view(2)
+    let assert .Some(second) = progress.rank(2)
     assert second.info.depth == 5
 }
 
@@ -22,7 +22,47 @@ test "administrative output cannot erase a scored variation" {
     let b = uci.Batch {}
     s.feed("info depth 20 score cp 42 pv e2e4\ninfo string Finished searching\ninfo nodes 1000\n", mut b)
     for i in 0..b.tape.len() { progress.observe(b, i) }
-    let assert .Some(top) = progress.by_rank.get_view(1)
+    let assert .Some(top) = progress.rank(1)
     assert top.info.score == 42 && top.info.depth == 20
     assert (std.text.from_utf8_slice(top.info.pv.of(top.line)) ?? "") == "e2e4"
+}
+
+priv fn observe_all(mut p: Progress, text: str) {
+    let s = uci.Stream {}
+    let b = uci.Batch {}
+    s.feed(text, mut b)
+    for i in 0..b.tape.len() { p.observe(b, i) }
+}
+
+test "out of order and sparse ranks each keep one snapshot" {
+    let progress = Progress {}
+    observe_all(mut progress, "info depth 1 multipv 3 pv a2a3\ninfo depth 1 multipv 65535 pv b2b3\ninfo depth 1 multipv 1 pv c2c3\n")
+    observe_all(mut progress, "info depth 2 multipv 1 pv d2d4 d7d5\ninfo depth 3 multipv 3 pv e2e4\ninfo depth 4 multipv 65535 pv f2f4\n")
+    assert progress.variations.len() == 3
+    let ranks: [u16; 3] = [3, 65535, 1]
+    let depths: [u16; 3] = [3, 4, 2]
+    let moves: [str; 3] = ["e2e4", "f2f4", "d2d4 d7d5"]
+    for i in 0..3 {
+        // First reported order, unchanged by later updates.
+        assert progress.variations[i].info.multipv == ranks[i]
+        let assert .Some(v) = progress.rank(ranks[i])
+        assert v.info.depth == depths[i]
+        assert (std.text.from_utf8_slice(v.info.pv.of(v.line)) ?? "") == moves[i]
+    }
+}
+
+test "missing ranks and rank zero are absent" {
+    let progress = Progress {}
+    assert progress.rank(0).is_none() && progress.rank(1).is_none()
+    observe_all(mut progress, "info depth 1 multipv 2 pv a2a3\n")
+    assert progress.rank(0).is_none() && progress.rank(1).is_none() && progress.rank(3).is_none()
+    assert progress.rank(2).is_some()
+}
+
+test "a depth only line fills an empty rank and never replaces one" {
+    let progress = Progress {}
+    observe_all(mut progress, "info depth 1 multipv 2\ninfo depth 9 multipv 2\ninfo nodes 5\n")
+    assert progress.variations.len() == 1
+    let assert .Some(v) = progress.rank(2)
+    assert v.info.depth == 1
 }
