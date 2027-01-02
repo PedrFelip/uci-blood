@@ -11,6 +11,8 @@ pub enum uci.session.Event
 pub enum uci.session.Phase
 pub enum uci_client.Ending
 pub enum uci_client.EngineError
+pub enum uci_client.IfMissing
+pub enum uci_client.NegotiationError
 pub enum uci_client.PoolError
 pub enum uci_client.Step
 pub fn uci.Batch.clear(mut b: Batch)
@@ -37,11 +39,13 @@ pub fn uci_client.Connection.pid(c: Connection) -> u32
 pub fn uci_client.Connection.read_line(mut c: Connection, mut line: std.bytes.Bytes, deadline: Deadline, cancel: Option<view std.tasks.CancelSource>) needs { Engine } fails { EngineError }
 pub fn uci_client.Connection.read_some(mut c: Connection, mut into: std.bytes.Bytes, deadline: Deadline, cancel: Option<view std.tasks.CancelSource>) -> u64 needs { Engine } fails { EngineError }
 pub fn uci_client.Connection.send_line(mut c: Connection, line: [u8], deadline: Deadline) needs { Engine } fails { EngineError }
+pub fn uci_client.EngineInfo.option(info: EngineInfo, name: str) -> Option<view AnnouncedOption>
 pub fn uci_client.Pool.capacity(p: Pool, count: u64) -> u64 fails { PoolError }
 pub fn uci_client.Pool.run(p: Pool, cmd: Command, jobs: [Job]) -> Vec<Result<SearchResult, EngineError>> needs { Engine, std.tasks.Tasks } fails { PoolError }
 pub fn uci_client.Progress.observe(mut p: Progress, batch: uci.Batch, index: u64)
 pub fn uci_client.Progress.rank(p: Progress, rank: u16) -> Option<view Variation>
 pub fn uci_client.handshake(mut c: Connection, threads: u32, timeout_ns: u64) needs { Engine } fails { EngineError }
+pub fn uci_client.negotiate(mut c: Connection, settings: [OptionSetting], timeout_ns: u64) -> EngineInfo needs { Engine } fails { EngineError, NegotiationError }
 pub fn uci_client.parse_transcript(input: [u8], workers: u64) -> Vec<uci.Batch> needs { std.tasks.Tasks } fails { InvalidTranscriptWorkers }
 pub fn uci_client.search(mut c: Connection, position: [u8], go: [u8], timeout_ns: u64, grace_ns: u64, cancel: Option<view std.tasks.CancelSource>) -> SearchResult needs { Engine } fails { EngineError }
 pub layer uci_client.Engine.Live: Engine needs { std.sys.Process }
@@ -60,10 +64,13 @@ pub struct uci.InvalidCommand
 pub struct uci.Range
 pub struct uci.Stream
 pub struct uci.session.Transition
+pub struct uci_client.AnnouncedOption
 pub struct uci_client.Command
 pub struct uci_client.Deadline
+pub struct uci_client.EngineInfo
 pub struct uci_client.InvalidTranscriptWorkers
 pub struct uci_client.Job
+pub struct uci_client.OptionSetting
 pub struct uci_client.Pool
 pub struct uci_client.Progress
 pub struct uci_client.Script

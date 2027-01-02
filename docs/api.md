@@ -57,7 +57,7 @@ or the [search API](../client/search.blood) on a given connection.
   read_some appends bytes. A completed buffered line wins over timeout.
   The unread threshold is checked before each fill. One chunk may cross it.
   On BufferFull, consume bytes with read_some or close.
-- Handshake once. Search takes position and go lines without terminators.
+- Handshake or negotiate once. Search takes position and go lines without terminators.
   A result owns its moves and its progress. Per rank, a score or PV replaces
   the complete snapshot. A depth-only update can initialize an empty rank.
   Administrative messages and counters never overwrite an evaluation.
@@ -78,6 +78,36 @@ or the [search API](../client/search.blood) on a given connection.
   results. A pool failure belongs to its job. Invalid limits reject the call.
   Each worker owns its engine, and a retired connection is closed before
   taking another job. Transcript parsing returns whole-line batches.
+
+### Negotiated handshake
+
+[negotiate](../client/negotiate.blood) replaces handshake on a fresh
+connection. It sends uci, collects id and option lines up to uciok, sends the
+settings in the order given, then isready, and returns after readyok. One
+timeout covers all of it. Search works the same afterwards. Handshake and Pool
+keep their behavior, including sending Threads without checking for it.
+
+- The returned EngineInfo owns all its text and outlives the connection.
+  Invalid UTF-8 becomes U+FFFD. Missing identity is empty. A repeated id line
+  replaces the earlier one. Options keep the announced order, duplicates
+  included, and `info.option(name)` gives the first match.
+- Names match without regard to ASCII case, as UCI requires. The command uses
+  the engine's spelling.
+- Every OptionSetting chooses its policy for an absent option, with no
+  default. Use Fail when results would be wrong without the option, such as
+  MultiPV for a caller that needs several lines. Use Skip when the caller can
+  do without it, then read `skipped`. Threads has no special case here.
+- All settings are resolved before the first setoption, so MissingOption and
+  InvalidSetting never leave an engine partly configured. InvalidSetting means
+  the name or value can't be written as one command. That is checked before uci,
+  which leaves the connection fresh. Only an announced spelling that can't be
+  written back is found later. Close the connection after any other failure.
+- Use no value for a button and a value for every other kind. Kinds, limits
+  and choices are not checked, and UCI has no reply to setoption, so success
+  means the option was announced and sent, not that the engine accepted the
+  value. Check the announced limits in `info.options` when that matters.
+- Options are collected until uciok or the timeout. Their total size has no
+  other bound.
 
 ## Verification and remaining work
 

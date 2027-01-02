@@ -131,7 +131,7 @@ provide { uci_client.Engine.Live, std.sys.SystemProcess } {
 ```
 
 The caller owns the connection. Use one task per engine. Do not mix manual
-commands with handshake and search. Pass complete lines without CR, LF or NUL.
+commands with handshake, negotiate and search. Pass complete lines without CR, LF or NUL.
 The handshake sets Threads before isready unless the count is zero. Search
 keeps one owned line and Info per MultiPV rank. An absent ponder is empty.
 A timeout or cancellation attempts stop and waits for bestmove for the grace
@@ -139,6 +139,23 @@ interval. Close on failure. Only a drained search can be reused. Deadlines
 and grace periods are in nanoseconds. Cleanup requires the owner to run its
 deferred close. Abrupt host termination and detached helpers are outside
 the process group guarantee.
+
+To read the engine's identity and options, or to set more than Threads, call
+`negotiate` instead of `handshake`:
+
+```blood
+let info = uci_client.negotiate(mut c, [
+    uci_client.OptionSetting { name: "Hash", value: .Some("256"), missing: .Fail }
+    uci_client.OptionSetting { name: "MultiPV", value: .Some("3"), missing: .Fail }
+    uci_client.OptionSetting { name: "UCI_ShowWDL", value: .Some("true"), missing: .Skip }
+], 5_000_000_000)?
+let shows_wdl = !info.skipped.contains("UCI_ShowWDL")
+```
+
+Each setting says what happens when the engine doesn't announce it. `.Fail`
+stops with `MissingOption` before any option is sent. `.Skip` leaves it out and
+lists its name in `info.skipped`. The [contract](docs/api.md#negotiated-handshake)
+has the details.
 
 To run the optional real-engine smoke test, set UCI_STOCKFISH to the executable
 path and run `bash tools/stockfish_smoke.sh`. The script requires an executable.

@@ -10,6 +10,8 @@
 - Added explicit process-aware close for mixed engine scopes.
 - **Breaking:** `Progress.by_rank` is now `Progress.variations`, a flat `Vec` in
   first-reported order. Replace `by_rank.get_view(n)` with `rank(n)`.
+- Added `negotiate`, a handshake that returns the engine's identity and options
+  and sets options before `isready`. `handshake` is unchanged.
 
 ## 0.7.0 (unreleased)
 

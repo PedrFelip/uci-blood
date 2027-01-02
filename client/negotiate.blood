@@ -1,0 +1,134 @@
+/// A handshake that reads what the engine offers and sets options before `isready`.
+namespace uci_client
+
+/// What to do when the engine doesn't announce a requested option.
+@derive(Copy, Eq, Show)
+pub enum IfMissing {
+    /// Fail with `MissingOption` before any option is sent.
+    Fail
+    /// Leave it out and list its name in `EngineInfo.skipped`.
+    Skip
+}
+
+/// An option to set, such as `Hash`, `MultiPV` or `UCI_ShowWDL`.
+pub struct OptionSetting {
+    /// Matched to the announced names without regard to ASCII case.
+    pub name: str
+    /// Empty for a button.
+    pub value: Option<str>
+    pub missing: IfMissing
+}
+
+/// An option the engine announced. It owns its text, which has U+FFFD where the engine sent invalid UTF-8.
+pub struct AnnouncedOption {
+    pub name: str
+    pub kind: uci.OptionKind
+    /// Empty when absent. An engine may also write a literal `<empty>`.
+    pub default_value: str
+    /// Limits of a spin, when valid.
+    pub min: Option<i32>
+    pub max: Option<i32>
+    /// Values of a combo.
+    pub choices: Vec<str>
+}
+
+/// What the engine said before `uciok`. It owns its text and outlives the connection.
+pub struct EngineInfo {
+    /// Empty when the engine didn't say.
+    pub name: str = ""
+    pub author: str = ""
+    /// In the order announced.
+    pub options: Vec<AnnouncedOption> = []
+    /// Requested names that were left out, in the order requested.
+    pub skipped: Vec<str> = []
+}
+
+/// Why the settings couldn't be applied. No option was sent.
+@derive(Eq, Show)
+pub enum NegotiationError {
+    /// The name or value can't be written as one `setoption` command.
+    InvalidSetting { name: str }
+    /// The engine doesn't announce a setting marked `IfMissing.Fail`.
+    MissingOption { name: str }
+}
+
+/// The first announced option with this name, ignoring ASCII case.
+pub fn EngineInfo.option(info: EngineInfo, name: str) -> Option<view AnnouncedOption> {
+    for i in 0..info.options.len() {
+        if std.text.eq_ignore_ascii_case(info.options[i].name, name) { return info.options.get_view(i) }
+    }
+    .None
+}
+
+/// The `setoption` command without its line end.
+priv fn option_line(name: str, value: Option<str>) -> std.bytes.Bytes fails { NegotiationError } {
+    let out = std.bytes.Bytes.new()
+    let text: Option<[u8]> = if value is .Some(v) { .Some(v) } else { .None }
+    uci.write_command(mut out, .SetOption { name, value: text }) catch { uci.InvalidCommand {} => fail .InvalidSetting { name: name.clone() } }
+    let line = std.bytes.Bytes.new()
+    line.push_bytes(out.view_of()[0..out.len() - 1])
+    // The encoder allows NUL, but a connection doesn't.
+    if std.bytes.find_byte(line, 0, line.len(), 0) < line.len() { fail .InvalidSetting { name: name.clone() } }
+    line
+}
+
+priv fn announced(o: uci.EngineOption, line: [u8]) -> AnnouncedOption {
+    let choices: Vec<str> = []
+    let rest = o.choices
+    while rest.next(line) is .Some(choice) { choices.push(std.text.from_utf8_lossy(choice.of(line))) }
+    AnnouncedOption {
+        name: std.text.from_utf8_lossy(o.name.of(line))
+        kind: o.kind
+        default_value: std.text.from_utf8_lossy(o.default_value.of(line))
+        min: o.min
+        max: o.max
+        choices: move choices
+    }
+}
+
+/// The commands for the settings the engine has, in the order requested.
+priv fn plan(mut info: EngineInfo, settings: [OptionSetting]) -> Vec<std.bytes.Bytes> fails { NegotiationError } {
+    let lines: Vec<std.bytes.Bytes> = []
+    for s in settings {
+        if info.option(s.name) is .Some(o) {
+            lines.push(option_line(o.name, s.value)?)
+        } else {
+            if s.missing == .Fail { fail .MissingOption { name: s.name.clone() } }
+            info.skipped.push(s.name.clone())
+        }
+    }
+    lines
+}
+
+/// Like [[handshake]], but returns what the engine announced and sets options before `isready`.
+/// Use once on a fresh connection, instead of `handshake`. `timeout_ns` covers the whole exchange.
+/// Settings are checked before `uci`, so a malformed one sends nothing and leaves the connection fresh.
+/// After any other failure, close it. A later call then fails with `Closed`. Limits and choices are not checked: UCI engines don't confirm a `setoption`.
+pub fn negotiate(mut c: Connection, settings: [OptionSetting], timeout_ns: u64) -> EngineInfo needs { Engine } fails { EngineError, NegotiationError } {
+    if c.phase != .Starting { fail EngineError.Closed }
+    for s in settings { let _ = option_line(s.name, s.value)? }
+    errdefer { c.phase = .Dead }
+    let until = c.deadline_after(timeout_ns)
+    c.send_line("uci", until)?
+    let info = EngineInfo {}
+    let line = std.bytes.Bytes.new()
+    while c.phase != .Idle {
+        if expired_without_line(c, until) { fail EngineError.TimedOut }
+        c.read_line(mut line, until, .None)?
+        let discovering = c.phase == .Starting
+        match uci.parse(line) {
+            .Some(.IdName(r)) if discovering => { info.name = std.text.from_utf8_lossy(r.of(line)) }
+            .Some(.IdAuthor(r)) if discovering => { info.author = std.text.from_utf8_lossy(r.of(line)) }
+            .Some(.Option(o)) if discovering => info.options.push(announced(o, line))
+            .Some(.UciOk) => {
+                if advance(mut c, .UciOk) == .SendIsReady {
+                    for command in plan(mut info, settings)? { c.send_line(command, until)? }
+                    c.send_line("isready", until)?
+                }
+            }
+            .Some(.ReadyOk) => { let _ = advance(mut c, .ReadyOk) }
+            _ => ()
+        }
+    }
+    info
+}
