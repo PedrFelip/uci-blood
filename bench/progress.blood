@@ -1,0 +1,20 @@
+namespace uci_client_bench
+
+/// Eight MultiPV ranks replaced in turn. Rows and line buffers are warm.
+pub fn bench_progress(mut b: std.perf.Bencher) -> u64 {
+    let stream = uci.Stream {}
+    let batch = uci.Batch {}
+    for rank in 1..9 {
+        stream.feed("info depth 12 seldepth 13 multipv $rank score cp 37 nodes 107461 nps 918470 time 117 pv d2d4 c5d4 f3d4 g8f6 b1c3\n", mut batch)
+    }
+    let progress = uci_client.Progress {}
+    for i in 0..8 { progress.observe(batch, i) }
+    let i: u64 = 0
+    while b.step() {
+        progress.observe(batch, i % 8)
+        i += 1
+    }
+    let acc: u64 = 0
+    for v in progress.variations { acc = acc.wrapping_add(v.info.nodes + v.line.len()) }
+    acc
+}

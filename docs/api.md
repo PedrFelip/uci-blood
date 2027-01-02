@@ -62,6 +62,8 @@ or the [search API](../client/search.blood) on a given connection.
   the complete snapshot. A depth-only update can initialize an empty rank.
   Administrative messages and counters never overwrite an evaluation.
   Resolve the PV against the Variation's own line.
+  `progress.rank(n)` borrows the snapshot of one rank. `progress.variations`
+  holds them all, in the order their ranks were first reported.
 - Cancellation or timeout while reading attempts stop and drains the final
   reply within the grace period. The original error is reported. Close on
   error unless you can tolerate Closed on reuse. After bestmove, extra

@@ -65,6 +65,7 @@ repeat these on another version before relying on small differences.
 | Guess the field order? | 142 → 139 ns | No, too little for the extra code |
 | Record size | 104 → 64 bytes, with more fields | One cache line |
 | Write rows or columns while parsing? | 147 or 170 ns | Rows |
+| Latest line per rank: map, rows or columns? | 36–41, 10 or 10 ns at 8 ranks | Rows, guessing index `rank - 1` before a scan |
 | Sum one field over rows or columns? | 3.2 or 0.29 ns per row | Columns for analysis, on request |
 | Send messages across threads one by one or in 32s? | 268 or 7.5 ns each | Batches only |
 | Parse a large transcript on 1, 6 or 12 threads? | 147, 26 or 22 ns | Split by chunk, from 0.7 |
@@ -186,3 +187,5 @@ only during waits that can be cancelled. See the [measurements](plans/0.6-client
 - Expected output is committed, so tests need neither Rust nor an engine.
 - `tools/` is a separate package with the replay program, benchmarks and capture
   script.
+- `bench/` holds the client benchmark. Its own program keeps the client from
+  changing how the parser benchmarks are compiled.

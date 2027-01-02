@@ -24,7 +24,7 @@ test "search stops and drains before reuse" {
         assert aborted
         let result = search(mut c, "position startpos", "go depth 2", MS, MS, .None)?
         assert result.best == "e2e4" && result.ponder == "e7e5"
-        assert result.progress.by_rank.len() == 1
+        assert result.progress.variations.len() == 1
     }
 }
 
@@ -67,7 +67,7 @@ test "replay the captured Stockfish search" {
             handshake(mut c, 0, MS)?
             let result = search(mut c, "position startpos", "go depth 14", MS, MS, .None)?
             assert result.best == "e2e4" && result.ponder == "c7c5"
-            let assert .Some(top) = result.progress.by_rank.get_view(1)
+            let assert .Some(top) = result.progress.rank(1)
             assert top.info.depth == 14
         }
     }
@@ -84,7 +84,7 @@ priv fn smoke(engine: Command) needs { Engine, std.sys.Process } fails { EngineE
     assert is_gone(pid.to_u64())
     assert ending is .Exited { .. }
     let assert .Ok(r) = result
-    assert !r.best.is_empty() && r.progress.by_rank.len() == 1
+    assert !r.best.is_empty() && r.progress.variations.len() == 1
 }
 
 test "live shell engine and optional external integration" {

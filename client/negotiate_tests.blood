@@ -59,8 +59,8 @@ test "negotiation discovers, configures and then searches" {
         assert style.kind == .Combo && style.default_value == "Very Solid"
         assert style.choices == ["Very Solid", "Risky"]
         assert info.option("Threads").is_none()
-        assert found.best == "e2e4" && found.progress.by_rank.len() == 2
-        let assert .Some(second) = found.progress.by_rank.get_view(2)
+        assert found.best == "e2e4" && found.progress.variations.len() == 2
+        let assert .Some(second) = found.progress.rank(2)
         assert second.info.has(.Wdl)
     }
 }

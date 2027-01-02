@@ -1,0 +1,6 @@
+Package {
+    name: "uci_client_bench"
+    version: "1.0.0"
+    deps: [Dep { name: "uci" }, Dep { name: "uci_client", caps: [.Process] }]
+    caps: [.Process]
+}
