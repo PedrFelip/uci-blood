@@ -1,0 +1,185 @@
+namespace uci_client
+
+priv fn setting(name: str, value: str, missing: IfMissing) -> OptionSetting {
+    OptionSetting { name: name.clone(), value: .Some(value.clone()), missing }
+}
+
+// The reason a negotiation failed, or "ok".
+priv fn outcome(mut c: Connection, settings: [OptionSetting]) -> str needs { Engine } {
+    try { let _ = negotiate(mut c, settings, MS)?; "ok" } catch {
+        NegotiationError.MissingOption { name } => "missing $name"
+        NegotiationError.InvalidSetting { name } => "invalid $name"
+        EngineError.TimedOut => "timed out"
+        EngineError.Closed => "closed"
+        EngineError.Unexpected { got, .. } => "unexpected $got"
+        EngineError.StartFailed { .. } | EngineError.Cancelled | EngineError.InvalidLine | EngineError.BufferFull | EngineError.Io { .. } => "other"
+    }
+}
+
+priv fn configured_search() -> (EngineInfo, SearchResult) needs { Engine } fails { EngineError, NegotiationError } {
+    let c = Engine.start(Command.new("demo"))?
+    defer { let _ = Engine.close(move c, 0) }
+    let info = negotiate(mut c, [
+        setting("Hash", "64", .Fail)
+        setting("MultiPV", "2", .Fail)
+        setting("UCI_ShowWDL", "true", .Skip)
+        OptionSetting { name: "Clear Hash", value: .None, missing: .Skip }
+    ], MS)?
+    let found = search(mut c, "position startpos", "go depth 2", MS, MS, .None)?
+    (info, found)
+}
+
+test "negotiation discovers, configures and then searches" {
+    let script = play([
+        .Output { bytes: "Demo banner\n" }
+        .Expect { line: "uci" }
+        .Output { bytes: "id name Demo 2\r\nid author Ana  Lima\noption name Hash type spin default 16 min 1 max 1024\noption name Mul" }
+        .Output { bytes: "tiPV type spin default 1 min 1 max 256\noption name UCI_ShowWDL type check default false\n" }
+        .Output { bytes: "option name Style type combo default Very Solid var Very Solid var Risky\noption name Book type string default <empty>\noption name Clear Hash type button\nuciok\n" }
+        .Expect { line: "setoption name Hash value 64" }
+        .Expect { line: "setoption name MultiPV value 2" }
+        .Expect { line: "setoption name UCI_ShowWDL value true" }
+        .Expect { line: "setoption name Clear Hash" }
+        .Expect { line: "isready" }
+        .Output { bytes: "readyok\n" }
+        .Expect { line: "position startpos" }
+        .Expect { line: "go depth 2" }
+        .Output { bytes: "info depth 2 multipv 1 score cp 30 wdl 60 920 20 pv e2e4\ninfo depth 2 multipv 2 score cp 20 wdl 50 925 25 pv d2d4\nbestmove e2e4\n" }
+    ])
+    provide { Engine.Replay(move script) } {
+        // Everything returned outlives the connection.
+        let (info, found) = configured_search()?
+        assert info.name == "Demo 2" && info.author == "Ana  Lima"
+        assert info.skipped.is_empty()
+        assert [o.name.clone() for o in info.options] == ["Hash", "MultiPV", "UCI_ShowWDL", "Style", "Book", "Clear Hash"]
+        let assert .Some(hash) = info.option("hash")
+        assert hash.kind == .Spin && hash.default_value == "16"
+        assert hash.min == .Some(1) && hash.max == .Some(1024)
+        let assert .Some(style) = info.option("Style")
+        assert style.kind == .Combo && style.default_value == "Very Solid"
+        assert style.choices == ["Very Solid", "Risky"]
+        assert info.option("Threads").is_none()
+        assert found.best == "e2e4" && found.progress.by_rank.len() == 2
+        let assert .Some(second) = found.progress.by_rank.get_view(2)
+        assert second.info.has(.Wdl)
+    }
+}
+
+test "a skipped option is reported and never sent" {
+    let script = play([
+        .Expect { line: "uci" }
+        .Output { bytes: "option name Hash type spin default 16 min 1 max 64\nuciok\n" }
+        .Expect { line: "setoption name Hash value 32" }
+        .Expect { line: "isready" }
+        .Output { bytes: "readyok\n" }
+    ])
+    provide { Engine.Replay(move script) } {
+        let c = Engine.start(Command.new("demo"))?
+        defer { let _ = Engine.close(move c, 0) }
+        let info = negotiate(mut c, [setting("UCI_ShowWDL", "true", .Skip), setting("Hash", "32", .Fail)], MS)?
+        assert info.skipped == ["UCI_ShowWDL"]
+        assert info.name == "" && info.author == ""
+    }
+}
+
+test "a missing required option fails before any option is sent" {
+    // Any command after uci would fail as unexpected instead.
+    let script = play([
+        .Expect { line: "uci" }
+        .Output { bytes: "option name Hash type spin default 16 min 1 max 64\nuciok\n" }
+    ])
+    provide { Engine.Replay(move script) } {
+        let c = Engine.start(Command.new("demo"))?
+        defer { let _ = Engine.close(move c, 0) }
+        assert outcome(mut c, [setting("Hash", "32", .Fail), setting("MultiPV", "2", .Fail)]) == "missing MultiPV"
+        assert outcome(mut c, []) == "closed"
+    }
+}
+
+test "an invalid setting is refused before uci and leaves the engine fresh" {
+    let script = play([
+        .Expect { line: "uci" }
+        .Output { bytes: "uciok\n" }
+        .Expect { line: "isready" }
+        .Output { bytes: "readyok\n" }
+    ])
+    provide { Engine.Replay(move script) } {
+        let c = Engine.start(Command.new("demo"))?
+        defer { let _ = Engine.close(move c, 0) }
+        for bad in ["1\nquit", "1\0002", " 1"] {
+            assert outcome(mut c, [setting("Hash", bad, .Skip)]) == "invalid Hash"
+        }
+        assert outcome(mut c, [setting("", "1", .Skip)]) == "invalid "
+        handshake(mut c, 0, MS)?
+        assert outcome(mut c, []) == "closed"
+    }
+}
+
+test "settings use the spelling the engine announced" {
+    let script = play([
+        .Expect { line: "uci" }
+        .Output { bytes: "option name Multipv type spin default 1 min 1 max 8\nuciok\n" }
+        .Expect { line: "setoption name Multipv value 3" }
+        .Expect { line: "isready" }
+        .Output { bytes: "readyok\n" }
+    ])
+    provide { Engine.Replay(move script) } {
+        let c = Engine.start(Command.new("demo"))?
+        defer { let _ = Engine.close(move c, 0) }
+        assert outcome(mut c, [setting("MultiPV", "3", .Fail)]) == "ok"
+    }
+}
+
+test "an announced name that cannot be written back is invalid" {
+    // `value` would end the name early. The requested spelling alone looks fine.
+    let script = play([
+        .Expect { line: "uci" }
+        .Output { bytes: "option name Piece value type spin default 1\nuciok\n" }
+    ])
+    provide { Engine.Replay(move script) } {
+        let c = Engine.start(Command.new("demo"))?
+        defer { let _ = Engine.close(move c, 0) }
+        assert outcome(mut c, [setting("Piece Value", "3", .Skip)]) == "invalid Piece value"
+        assert outcome(mut c, []) == "closed"
+    }
+}
+
+test "one deadline covers discovery and readiness" {
+    for silent in ["", "uciok\n"] {
+        let script = play([
+            .Expect { line: "uci" }
+            .Output { bytes: silent.clone() }
+            .Expect { line: "isready" }
+        ])
+        provide { Engine.Replay(move script) } {
+            let c = Engine.start(Command.new("demo"))?
+            defer { let _ = Engine.close(move c, 0) }
+            assert outcome(mut c, []) == "timed out"
+            assert outcome(mut c, []) == "closed"
+        }
+    }
+}
+
+test "captured engines without MultiPV still negotiate Hash" {
+    provide { std.sys.Fs = std.sys.SystemFs } {
+        for engine in ["cipher", "wukong"] {
+            let captured = std.sys.Fs.read_text("fixtures/engines/$engine.uci")?
+            let end = captured.find("uciok")?
+            let script = play([
+                .Expect { line: "uci" }
+                .Output { bytes: captured[0..end].clone() }
+                .Output { bytes: "uciok\n" }
+                .Expect { line: "setoption name Hash value 64" }
+                .Expect { line: "isready" }
+                .Output { bytes: "readyok\n" }
+            ])
+            provide { Engine.Replay(move script) } {
+                let c = Engine.start(Command.new("demo"))?
+                defer { let _ = Engine.close(move c, 0) }
+                let info = negotiate(mut c, [setting("Hash", "64", .Fail), setting("MultiPV", "2", .Skip)], MS)?
+                assert info.skipped == ["MultiPV"]
+                assert info.name == (if engine == "cipher" { "Cipher 1.0" } else { "WukongJS 1.5a" })
+            }
+        }
+    }
+}
